@@ -42,6 +42,15 @@ model Organization {
   channelEndpoints ChannelEndpoint[]
   inboundReviews   InboundReview[]
   hrmsConnection   HrmsConnection?
+  marleySuggestions      MarleySuggestion[]
+  marleyHeldSends        MarleyHeldSend[]
+  marleyActivities       MarleyActivity[]
+  marleyPreferences      MarleyPreference[]
+  marleyTrustOffers      MarleyTrustOffer[]
+  marleyDigests          MarleyDigest[]
+  marleyAsks             MarleyAsk[]
+  marleyStandingRequests MarleyStandingRequest[]
+  marleyAutomationOffers MarleyAutomationOffer[]
 }
 
 model User {
@@ -116,6 +125,8 @@ model Candidate {
   documents Document[]
   welcomes  WelcomeMessage[]
   calls     VoiceCall[]
+  marleySuggestions MarleySuggestion[]
+  marleyHeldSends   MarleyHeldSend[]
 
   @@unique([orgId, externalId])
   @@index([orgId, status, joiningDate])
@@ -152,6 +163,8 @@ model CampaignStep {
   subject    String?
   body       String
   position   Int     @default(0)
+  // Personal step (set up by Marley): only planned for candidates whose recruiter is this user.
+  ownerUserId String?
 
   campaign  Campaign           @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   scheduled ScheduledMessage[]
@@ -188,6 +201,7 @@ model Message {
   delivery    String   @default("sent") // sent | simulated | failed | received
   externalId  String?
   analysis    String? // JSON: AI interpretation of inbound messages
+  authorUserId String? // the recruiter who wrote it (recruiter messages only; used by Marley)
   createdAt   DateTime @default(now())
 
   candidate Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
@@ -422,4 +436,184 @@ model HrmsConnection {
   updatedAt   DateTime  @updatedAt
 
   org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+}
+
+// ---------------------------------------------------------------------------
+// Marley: the recruiter-facing assistant (src/lib/marley). All behind MARLEY_* flags, off by default.
+
+// One card: something Marley noticed, with the facts behind it and what a yes does.
+model MarleySuggestion {
+  id            String    @id @default(cuid())
+  orgId         String
+  candidateId   String
+  recruiterId   String? // the joiner's recruiter when raised (who the card is for)
+  kind          String // see src/lib/marley/kinds.ts
+  dedupeKey     String
+  status        String    @default("open") // open | accepted | held | done | auto_done | declined | undone | expired | failed | blocked
+  urgency       String    @default("normal") // urgent | normal
+  urgencyReason String?
+  facts         String    @default("{}") // JSON CardFacts snapshot
+  params        String    @default("{}") // JSON
+  auto          Boolean   @default(false) // run by the trust dial without asking
+  decidedAt     DateTime?
+  decidedBy     String? // user id
+  executedAt    DateTime?
+  result        String? // JSON
+  notifiedAt    DateTime? // reached the recruiter (urgent at once, others in the morning card)
+  digestedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now())
+
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  candidate Candidate    @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, dedupeKey])
+  @@index([orgId, status])
+  @@index([orgId, recruiterId, status])
+  @@index([orgId, decidedBy, kind, decidedAt])
+}
+
+// A candidate-facing step waiting out the hold window (undo).
+model MarleyHeldSend {
+  id           String    @id @default(cuid())
+  orgId        String
+  suggestionId String
+  candidateId  String
+  userId       String
+  actorName    String    @default("")
+  sendAt       DateTime
+  status       String    @default("held") // held | sending | sent | cancelled | blocked | failed
+  reason       String?
+  createdAt    DateTime  @default(now())
+  releasedAt   DateTime?
+  cancelledAt  DateTime?
+
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  candidate Candidate    @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+  @@index([status, sendAt])
+}
+
+// Plain-words action log (recipients masked).
+model MarleyActivity {
+  id          String    @id @default(cuid())
+  orgId       String
+  userId      String    @default("")
+  candidateId String?
+  kind        String
+  text        String
+  detail      String    @default("{}") // JSON
+  undoKind    String?
+  undoRef     String?
+  undoneAt    DateTime?
+  createdAt   DateTime  @default(now())
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, userId, createdAt])
+}
+
+// Preferences: userId "" is the workspace value; a recruiter's own row wins.
+model MarleyPreference {
+  id        String   @id @default(cuid())
+  orgId     String
+  userId    String   @default("")
+  key       String
+  value     String // JSON
+  updatedAt DateTime @default(now())
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, userId, key])
+}
+
+model MarleyTrustOffer {
+  id        String    @id @default(cuid())
+  orgId     String
+  userId    String
+  kind      String
+  status    String    @default("open") // open | accepted | declined | switched_off | withdrawn
+  streak    Int       @default(0)
+  message   String
+  createdAt DateTime  @default(now())
+  decidedAt DateTime?
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, userId, kind])
+}
+
+model MarleyDigest {
+  id        String   @id @default(cuid())
+  orgId     String
+  userId    String
+  localDate String // YYYY-MM-DD in the recruiter's time zone
+  summary   String
+  text      String
+  content   String   @default("{}") // JSON
+  createdAt DateTime @default(now())
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, userId, localDate])
+}
+
+// A question a recruiter asked Marley (kept 90 days, per recruiter only).
+model MarleyAsk {
+  id        String   @id @default(cuid())
+  orgId     String
+  userId    String
+  intentKey String
+  createdAt DateTime @default(now())
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, userId, createdAt])
+}
+
+// An offer to bring a recurring answer on a schedule, and (once accepted) the schedule.
+model MarleyStandingRequest {
+  id            String    @id @default(cuid())
+  orgId         String
+  userId        String
+  intentKey     String
+  cadence       String // weekly | weekdays
+  weekday       Int? // 0 = Sunday (weekly only)
+  time          String // HH:MM local
+  timezone      String
+  status        String    @default("offered") // offered | active | declined | lapsed | stopped
+  message       String
+  offeredAt     DateTime?
+  decidedAt     DateTime?
+  nextRunAt     DateTime?
+  lastRunAt     DateTime?
+  lastResult    String? // JSON
+  cooldownUntil DateTime?
+  createdAt     DateTime  @default(now())
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextRunAt])
+  @@index([orgId, userId])
+}
+
+// An offer to turn a recruiter's repeated manual message into a personal journey step.
+model MarleyAutomationOffer {
+  id            String    @id @default(cuid())
+  orgId         String
+  userId        String
+  patternKey    String // e.g. before_joining:1
+  anchor        String
+  offset        Int
+  template      String
+  message       String
+  evidence      String    @default("{}") // JSON
+  status        String    @default("offered") // offered | accepted | declined | lapsed | stopped | failed
+  createdAt     DateTime  @default(now())
+  decidedAt     DateTime?
+  cooldownUntil DateTime?
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, userId])
 }

@@ -184,7 +184,7 @@ export async function sendRecruiterMessage(id: string, f: FormData) {
   const { user, org, candidate } = await ownCandidate(id);
   const body = str(f, "body");
   if (!body) return;
-  await deliverToCandidate({ candidate, org, body, author: "recruiter", authorName: user.name, subject: `A message from ${user.name}` });
+  await deliverToCandidate({ candidate, org, body, author: "recruiter", authorName: user.name, authorUserId: user.id, subject: `A message from ${user.name}` });
   await logEvent(candidate.id, "recruiter_message", "Recruiter sent a message", user.name);
   refresh(id);
 }
@@ -361,7 +361,7 @@ export async function duplicateCampaign(campaignId: string) {
   const copy = await db.campaign.create({
     data: {
       orgId: user.orgId, name: `${src.name} (copy)`, description: src.description,
-      steps: { create: src.steps.map((s) => ({ key: s.key, name: s.name, objective: s.objective, anchor: s.anchor, offset: s.offset, kind: s.kind, optional: s.optional, subject: s.subject, body: s.body, position: s.position })) },
+      steps: { create: src.steps.map((s) => ({ key: s.key, name: s.name, objective: s.objective, anchor: s.anchor, offset: s.offset, kind: s.kind, optional: s.optional, subject: s.subject, body: s.body, position: s.position, ownerUserId: s.ownerUserId })) },
     },
   });
   redirect(`/campaigns/${copy.id}`);

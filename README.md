@@ -99,6 +99,12 @@ Behaviour changes are controlled by environment settings. Values `1`, `true`, `o
 | `CONCERN_SLA_ESCALATION` | off | Email the assigned recruiter and workspace admins (once) when a concern passes its target, and send `concern.sla_breached`. |
 | `HRMS_CONNECTORS_ENABLED` | off | Turn on HRMS connectors. Each workspace must also switch its own connection on. |
 | `CONNECTOR_SECRET_KEY` | — | 32+ characters. Encrypts HRMS credentials at rest; required to save them. |
+| `MARLEY_ENABLED` | off | Marley, the recruiter assistant: suggestion cards, the Marley page and its nav item. Every `MARLEY_*` piece below also needs this on. |
+| `MARLEY_TRUST_DIAL` | off | Offer to do a low-risk kind of step on its own after a run of yeses. Tuning: `MARLEY_TRUST_STREAK` (10, at least 3), `MARLEY_TRUST_WINDOW_DAYS` (30), `MARLEY_TRUST_COOLDOWN_DAYS` (30). |
+| `MARLEY_MORNING_DIGEST` | off | Non-urgent cards wait for one morning card per recruiter; urgent ones come at once. |
+| `MARLEY_UNDO` | off | Hold window for candidate-facing sends (`MARLEY_HOLD_SECONDS`, default 60, 0 to 900) and "undo that". |
+| `MARLEY_RECURRING_ASKS` | off | Notice questions a recruiter asks Marley regularly and offer to have the answer ready on a schedule. |
+| `MARLEY_AUTOMATE_MANUAL` | off | Notice a message a recruiter keeps sending by hand at the same journey point and offer to add it to their joiners' journeys. |
 
 ### Companion name
 Candidates talk to the companion by the workspace's companion name (Settings → Workspace & companion). New workspaces start with **Sanya**; workspaces that already set a name keep it. The database column default was left unchanged to avoid a table rebuild on D1; the app sets the name explicitly.
@@ -127,8 +133,27 @@ The record is created when all required documents are verified (or on enrolment,
 
 `riskLevel` is required (`low`, `medium`, `high`); up to 5 `reasons` of up to 200 characters each. CSV imports take `prior_risk_level`, `prior_reasons` (separated by `|`), `prior_reply_speed_median_hours`, `prior_missed_steps` and `prior_source`. It appears in the readiness indicators, e.g. "Before the offer: usually replied within 2 hours; missed one interview slot". On its own it can raise readiness to "Needs attention" at most (and only until the candidate confirms after the offer), never "Intervention required". It is not shown to the candidate or given to the AI.
 
+### Marley (recruiter assistant)
+Marley is the recruiter-facing side; candidates still only ever hear from the companion (Sanya by default). Behind `MARLEY_ENABLED` (off), the recruiter app gets a **Marley** page with cards sorted by urgency, each with a plain reason built from facts, a ready suggestion and Yes/No. Nothing runs without a yes, except the kinds a recruiter has explicitly switched to automatic.
+
+| Card | What a yes does | Can become automatic? |
+|---|---|---|
+| Items still open (documents, laptop pickup…) close to joining | The companion sends a reminder listing what's open | Yes (trust dial) |
+| No reply to the last two check-ins | The companion sends a short check-in | Yes |
+| Joining date not confirmed, joining in 10 days or less | The companion asks for a one-tap confirmation | Yes |
+| An open concern | The companion tells the candidate the recruiter has seen it and will be in touch; nothing about pay, dates or terms | Never |
+| The candidate said they've arrived | Marked joined | Never |
+| The candidate asked for a new joining date | The date moves, the journey is rebuilt and the candidate is told | Never |
+
+- Every message Marley sends is a fixed template and still passes the output check (`src/lib/ai/guard.ts`); the companion never negotiates.
+- Urgent cards (a high-priority concern, a candidate who may not join, joining in two days or less with something still open) come at once; with `MARLEY_MORNING_DIGEST` the rest wait for a morning card at the recruiter's local time (default 9:00, Monday to Friday). In-app only: nothing is emailed.
+- With `MARLEY_UNDO`, candidate-facing steps wait out a hold window and can be cancelled with "undo that". A message that already went out can't be recalled; Marley says so and offers a correction card. Every step is in a plain-words log with masked recipients.
+- Every preference can be changed by telling Marley: typed tool functions with descriptions and the sentence Marley says back are in `src/lib/marley/tools.ts`; the Marley page uses the same functions.
+- Recurring questions and repeated manual messages are learnt per recruiter only. An accepted manual-message offer becomes a **personal journey step** (`CampaignStep.ownerUserId`), planned and sent by the existing scheduler for that recruiter's joiners only.
+- Code: `src/lib/marley/`; page: `src/app/(app)/marley/`. Held sends are released on the 5-minute scheduler tick, so a held message goes out within about five minutes after its window.
+
 ### Upgrading an existing deployment
-- Apply `migrations/0003_joining_assurance_next.sql` (adds columns and tables only).
+- Apply `migrations/0003_joining_assurance_next.sql` and `migrations/0004_marley.sql` (both add columns and tables only).
 - Set every channel secret you use (see Inbound webhooks) before deploying; webhooks without one are rejected. Move the inbound-email secret from the URL to a header.
 - Links sent before this version use the older token format and stop working unless `LEGACY_LINK_TOKENS` is on. Either issue new links per candidate (candidate page → Manage link → Issue new link, optionally sending it), or re-issue in bulk and re-send:
   ```sql
@@ -209,7 +234,7 @@ Stack: Next.js 15 (App Router, server actions) on Cloudflare Workers via OpenNex
 
 ## Scripts
 
-`npm test` runs every file in `tests/` (`tests/security.test.ts`, `tests/joining.test.ts`, `tests/hrms.test.ts` alongside the engine tests).
+`npm test` runs every file in `tests/` (`tests/security.test.ts`, `tests/joining.test.ts`, `tests/hrms.test.ts` and the `tests/marley-*.test.ts` files alongside the engine tests).
 
 `npm run dev` · `npm run preview` (local Workers runtime) · `npm run deploy` · `npm test` (engine unit tests) · `npm run typecheck` · `npm run lint` · `npm run setup` · `npm run db:seed` · `npm run db:diff`
 

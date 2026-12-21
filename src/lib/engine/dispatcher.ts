@@ -11,6 +11,7 @@ import { startVoiceCall } from "./voice";
 import { requestWelcome } from "./welcome";
 import { escalateOverdueConcerns } from "./escalation";
 import { pullHrmsStartDates } from "../hrms/sync";
+import { runMarley } from "../marley/run";
 
 /**
  * Process every scheduled engagement that is due. Safe to call repeatedly (cron,
@@ -35,6 +36,7 @@ export async function runDueEngagements(now = new Date(), { sweepReadiness = fal
     summary.processed++;
 
     if (!step) { await skip("Step was removed from the campaign", "cancelled"); continue; }
+    if (step.ownerUserId && step.ownerUserId !== candidate.recruiterId) { await skip("Personal step of another recruiter", "cancelled"); continue; }
     if (candidate.status !== "pre_joining") { await skip(`Candidate status is ${candidate.status}`, "cancelled"); continue; }
     if (candidate.optedOut) { await skip("Candidate opted out", "cancelled"); continue; }
     if (candidate.engagementPaused) { await skip("Engagement paused by recruiter"); continue; }
@@ -108,6 +110,8 @@ export async function runDueEngagements(now = new Date(), { sweepReadiness = fal
     await escalateOverdueConcerns(now).catch((err: Error) => console.error("[escalation] failed:", err.message));
     await pullHrmsStartDates(now).catch((err: Error) => console.error("[hrms] start-date sync failed:", err.message));
   }
+  // Marley (off unless MARLEY_ENABLED): held sends, morning cards and schedules every tick; new cards hourly.
+  await runMarley(now, { sweep: sweepReadiness }).catch((err: Error) => console.error("[marley] failed:", err.message));
   return summary;
 }
 

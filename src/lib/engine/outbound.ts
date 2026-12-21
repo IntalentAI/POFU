@@ -8,6 +8,8 @@ type Author = "ai" | "recruiter" | "system";
 export async function deliverToCandidate(opts: {
   candidate: Candidate; org: Organization; body: string; subject?: string | null;
   author: Author; authorName?: string; channel?: OutboundChannel;
+  /** The recruiter who wrote it (recruiter messages only). */
+  authorUserId?: string;
 }) {
   const { candidate, org } = opts;
   const channel = opts.channel ?? resolveChannel(candidate.preferredChannel, candidate);
@@ -20,6 +22,7 @@ export async function deliverToCandidate(opts: {
       candidateId: candidate.id, direction: "outbound", channel, author: opts.author,
       authorName: opts.authorName ?? (opts.author === "ai" ? org.companionName : undefined),
       subject: opts.subject, body: opts.body, delivery: result.delivery, externalId: result.externalId,
+      ...(opts.authorUserId ? { authorUserId: opts.authorUserId } : {}),
       analysis: result.error ? JSON.stringify({ error: result.error }) : undefined,
     },
   });

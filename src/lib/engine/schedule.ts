@@ -54,6 +54,14 @@ export function planSchedule(steps: CampaignStep[], c: Pick<Candidate, "offerAcc
   return kept.sort((x, y) => x.day.getTime() - y.day.getTime());
 }
 
+/**
+ * Personal steps (set up by Marley for one recruiter, `ownerUserId`) only apply to that
+ * recruiter's candidates; every other step applies to everyone on the journey.
+ */
+export function personalStepsFor<T extends { ownerUserId?: string | null }>(steps: T[], recruiterId: string | null) {
+  return steps.filter((s) => !s.ownerUserId || s.ownerUserId === recruiterId);
+}
+
 /** (Re)build the pending engagement schedule for a candidate. Already-sent steps are never repeated. */
 export async function rebuildSchedule(candidate: Candidate, org: Organization, now = new Date()) {
   await db.scheduledMessage.updateMany({
@@ -62,13 +70,16 @@ export async function rebuildSchedule(candidate: Candidate, org: Organization, n
   });
   if (candidate.status !== "pre_joining" || candidate.optedOut || !candidate.campaignId) return [];
 
-  const steps = await db.campaignStep.findMany({ where: { campaignId: candidate.campaignId }, orderBy: { position: "asc" } });
+  const steps = personalStepsFor<CampaignStep>(
+    await db.campaignStep.findMany({ where: { campaignId: candidate.campaignId }, orderBy: { position: "asc" } }),
+    candidate.recruiterId,
+  );
   const done = await db.scheduledMessage.findMany({
     where: { candidateId: candidate.id, status: { in: ["sent", "skipped"] } },
     select: { stepKey: true },
   });
   // Pulse/confirmation steps should run again after a joining-date change.
-  const exclude = new Set(done.map((d) => d.stepKey).filter((k) => {
+  const exclude = new Set<string>(done.map((d) => d.stepKey).filter((k) => {
     const s = steps.find((st) => st.key === k);
     return !s || s.kind === "message" || s.anchor !== "before_joining";
   }));

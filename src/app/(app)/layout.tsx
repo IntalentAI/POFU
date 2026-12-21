@@ -6,10 +6,15 @@ import { Avatar } from "@/components/ui";
 import { SubmitButton } from "@/components/submit-button";
 import { logout } from "../(auth)/actions";
 import { runSchedulerNow } from "./actions";
+import { marleyOn } from "@/lib/marley/config";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
   const attention = await db.candidate.count({ where: { orgId: user.orgId, status: "pre_joining", readiness: { not: "on_track" } } });
+  // Marley (off unless MARLEY_ENABLED): urgent cards waiting for this recruiter.
+  const marley = marleyOn()
+    ? await db.marleySuggestion.count({ where: { orgId: user.orgId, recruiterId: user.id, status: "open", urgency: "urgent", notifiedAt: { not: null } } })
+    : null;
   const channels = channelStatus();
   const simulated = !channels.whatsapp && !channels.email;
   return (
@@ -20,7 +25,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <div className="text-xs font-medium text-brand-600">Joining Assurance</div>
         </div>
         <div className="pb-2 lg:flex-1">
-          <Nav attention={attention} />
+          <Nav attention={attention} marley={marley} />
         </div>
         <div className="hidden border-t border-zinc-200 p-4 lg:block">
           <div className="flex items-center gap-2">
