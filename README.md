@@ -31,7 +31,8 @@ This repository implements the **MVP** from the product brief (§13):
 | Multilingual | Candidate language setting; with Claude, replies and journey messages are in the candidate's language. |
 
 ### Product guardrails (from the brief)
-- The AI never negotiates pay, approves date changes, makes commitments or pressures candidates. It acknowledges the request and escalates it, and the recruiter approves.
+- The AI never negotiates pay, approves date changes, makes commitments or pressures candidates. It acknowledges the request and escalates it, and the recruiter approves. Every reply also passes an output check (`src/lib/ai/guard.ts`) that holds back a draft which does any of these and escalates instead.
+- A Day-1 "I've arrived" reply is raised for one-tap recruiter confirmation rather than marking the candidate joined automatically.
 - Answers come only from **employer-approved knowledge** (Settings → Approved answers). Unknown questions are escalated.
 - Readiness is **explainable and rules-based** (On track / Needs attention / Intervention required), and every status is shown with the indicators behind it. Silence alone never raises "Intervention required".
 - Frequency is personalised: optional touchpoints are skipped for candidates who are clearly on track, and pulse checks aren't repeated right after a confirmation.
@@ -66,17 +67,77 @@ The app runs on **Cloudflare Workers** with a **D1** (SQLite) database bound as 
 | `APP_URL` | Public base URL, used for candidate links and Twilio signature validation. **Required.** |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Turns on the Claude-powered companion (default model `claude-opus-5-5`, low effort, server-side refusal fallback). Without a key, the rules engine is used. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Outbound email via [Resend](https://resend.com). `EMAIL_FROM` must use a domain verified in Resend. |
-| `INBOUND_EMAIL_SECRET` | Shared secret for the inbound email webhook (`?secret=`). |
+| `INBOUND_EMAIL_SECRET` | Shared secret for the inbound email webhook. Send it in the `x-inbound-secret` header, as `Authorization: Bearer …`, or as the password of HTTP Basic auth (for providers that only take credentials in the webhook URL). |
 | `WHATSAPP_CLOUD_TOKEN`, `WHATSAPP_CLOUD_PHONE_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | Meta WhatsApp Cloud API. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `TWILIO_SMS_FROM` | Twilio WhatsApp / SMS. |
 | `TWILIO_VOICE_FROM` | Twilio number for AI voice check-in calls (with `TWILIO_ACCOUNT_SID`/`TWILIO_AUTH_TOKEN`). Without it, calls run in the in-app simulator. |
 | `CRON_SECRET` | Optional. Only needed to call `/api/cron/tick` from outside; Cron Triggers call it in-process. |
 
-**Inbound webhooks:** `/api/webhooks/whatsapp` (Meta), `/api/webhooks/twilio` (WhatsApp and SMS), `/api/webhooks/email` (Resend, SendGrid, Postmark or Mailgun inbound; JSON or form data).
+**Inbound webhooks:** `/api/webhooks/whatsapp` (Meta), `/api/webhooks/twilio` (WhatsApp and SMS), `/api/webhooks/email` (Resend, SendGrid, Postmark or Mailgun inbound; JSON or form data). Each one is verified and is rejected when its secret isn't configured: `WHATSAPP_APP_SECRET` and `WHATSAPP_VERIFY_TOKEN` (Meta), `TWILIO_AUTH_TOKEN` (Twilio, including voice callbacks), `INBOUND_EMAIL_SECRET` (email).
+
+**Your numbers and addresses:** under Settings → Your numbers and addresses, admins register the WhatsApp/SMS numbers (or Meta phone number ID) and email addresses or `@domains` that candidates write to. A message to a registered number is matched only against that workspace's candidates. A message that could belong to more than one candidate, or to candidates in more than one workspace, is not attached: it is held under "Messages to review" (or, when the workspace can't be determined, logged for the operator in the `InboundReview` table).
 
 > WhatsApp note: outside Meta's 24-hour service window, business-initiated messages must use pre-approved templates. Register your journey messages as templates before going live.
 
 **Scheduled engagements** run on Cloudflare **Cron Triggers** (`wrangler.jsonc`): every 5 minutes for due messages, plus an hourly readiness sweep. `worker.ts` handles them by calling `/api/cron/tick` inside the Worker.
+
+## Settings and flags
+
+Behaviour changes are controlled by environment settings. Values `1`, `true`, `on` or `yes` turn a flag on.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `LINK_TOKEN_DAYS_AFTER_JOINING` | `30` | Joining-page and manager-welcome links stop working this many days after the joining date. Recruiters can also switch a link off or issue a new one on the candidate page. |
+| `LEGACY_LINK_TOKENS` | off | Temporary: keep accepting links issued before random link tokens (see "Upgrading" below). |
+| `LEGACY_OPEN_ADMIN_ACTIONS` | off | Temporary: let any signed-in user manage API keys, webhooks, admins, channel numbers, the HRMS connection and workspace settings. By default only admins can. |
+| `INBOUND_EMAIL_ALLOW_URL_SECRET` | off | Temporary: also accept the inbound-email secret as `?secret=` in the URL. |
+| `INBOUND_REQUIRE_CHANNEL_MAPPING` | off | Only match inbound messages sent to a number/address registered to a workspace; everything else goes to review. |
+| `WEBHOOK_ALLOW_UNVERIFIED` | off | Local testing only: accept channel webhooks whose secret isn't set. Ignored when `NODE_ENV=production`. |
+| `AUTO_MARK_JOINED_ON_ARRIVAL` | off | Restore the old Day-1 behaviour. By default, when a reply reads as "I've arrived", the candidate is shown under "Arrivals to confirm" and the recruiter confirms with one tap. |
+| `REPLY_GUARD_MODE` | `enforce` | Output check on every companion reply: a draft that negotiates or quotes pay, approves a date change, makes a commitment or pressures the candidate is held back, replaced with a hand-off to the recruiter, and raised as a concern. `log` only records the finding on the message; `off` disables it. Figures that appear in approved answers are allowed. |
+| `CONCERN_SLA_HOURS` | `high:4,medium:24,low:72` | Response-time targets for concerns. Overdue concerns are shown on the dashboard, the candidate page and in analytics. |
+| `CONCERN_SLA_ESCALATION` | off | Email the assigned recruiter and workspace admins (once) when a concern passes its target, and send `concern.sla_breached`. |
+| `HRMS_CONNECTORS_ENABLED` | off | Turn on HRMS connectors. Each workspace must also switch its own connection on. |
+| `CONNECTOR_SECRET_KEY` | — | 32+ characters. Encrypts HRMS credentials at rest; required to save them. |
+
+### Companion name
+Candidates talk to the companion by the workspace's companion name (Settings → Workspace & companion). New workspaces start with **Sanya**; workspaces that already set a name keep it. The database column default was left unchanged to avoid a table rebuild on D1; the app sets the name explicitly.
+
+### Roles
+`admin` users manage the workspace: settings, API keys, webhooks, channel numbers, the HRMS connection, unmatched-message review and adding other admins. `recruiter` and `hiring_manager` users work with candidates and get a clear refusal for admin-only actions.
+
+### HRMS connectors
+Beyond the generic webhooks and onboarding API, a workspace can connect **BambooHR**, **Keka** or **HiBob** (Settings → HRMS connection) to create the new-joiner record and read back start-date changes:
+
+| HRMS | Creates/updates | Reads start date | Auth |
+|---|---|---|---|
+| BambooHR | `POST /v1/employees/` (id from `Location`), `POST /v1/employees/{id}/` | `GET /v1/employees/{id}/?fields=hireDate` | API key (Basic) |
+| Keka | `POST /api/v1/hire/preboarding/candidates`, `PUT …/{id}` | `GET …/{id}` (`expectedDateOfJoining`) | Client id, secret and API key → token from `login.keka.com/connect/token` (`grant_type=kekaapi`) |
+| HiBob | `POST /v1/people`, `PUT /v1/people/{id}` (`work.startDate`) | `POST /v1/people/{id}` with `fields` | Service user id and token (Basic) |
+
+The record is created when all required documents are verified (or on enrolment, per workspace) and updated when the joining date changes. The hourly sweep reads start dates back: a difference is raised to the recruiter as a joining-date concern by default, or applied directly if the workspace chooses. Assumptions to confirm against a customer tenant before go-live: Keka's token endpoint and the shape of its create/read responses; HiBob's update and read endpoints; BambooHR department/location values must already exist in BambooHR (or switch them off). Connector code is in `src/lib/hrms/`; tests use fake `fetch` implementations.
+
+### Engagement before the offer
+`POST /api/v1/candidates` accepts an optional `priorEngagement` object from the hiring process:
+
+```json
+"priorEngagement": { "replySpeedMedianHours": 2, "missedSteps": 1, "riskLevel": "medium",
+                     "reasons": ["Missed one interview slot"], "source": "intalent" }
+```
+
+`riskLevel` is required (`low`, `medium`, `high`); up to 5 `reasons` of up to 200 characters each. CSV imports take `prior_risk_level`, `prior_reasons` (separated by `|`), `prior_reply_speed_median_hours`, `prior_missed_steps` and `prior_source`. It appears in the readiness indicators, e.g. "Before the offer: usually replied within 2 hours; missed one interview slot". On its own it can raise readiness to "Needs attention" at most (and only until the candidate confirms after the offer), never "Intervention required". It is not shown to the candidate or given to the AI.
+
+### Upgrading an existing deployment
+- Apply `migrations/0003_joining_assurance_next.sql` (adds columns and tables only).
+- Set every channel secret you use (see Inbound webhooks) before deploying; webhooks without one are rejected. Move the inbound-email secret from the URL to a header.
+- Links sent before this version use the older token format and stop working unless `LEGACY_LINK_TOKENS` is on. Either issue new links per candidate (candidate page → Manage link → Issue new link, optionally sending it), or re-issue in bulk and re-send:
+  ```sql
+  UPDATE "Candidate" SET "portalToken" = lower(hex(randomblob(32))) WHERE length("portalToken") < 43;
+  UPDATE "WelcomeMessage" SET "token" = lower(hex(randomblob(32))) WHERE length("token") < 43;
+  ```
+  then turn `LEGACY_LINK_TOKENS` off.
+- Check user roles: teammates who manage settings, API keys or webhooks need the `admin` role.
+- Register your numbers and addresses under Settings → Your numbers and addresses.
 
 ## Deploying to Cloudflare
 
@@ -126,7 +187,9 @@ GET   /api/v1/candidates/:id      id or externalId
 PATCH /api/v1/candidates/:id      { joiningDate, notifyCandidate, status: joined|dropped|offer_rescinded, reason }
 ```
 
-Outbound webhook events (HMAC-SHA256 signature in `x-intalent-signature`): `candidate.enrolled`, `candidate.confirmed`, `candidate.readiness_changed`, `candidate.joining_date_changed`, `candidate.status_changed`, `concern.raised`, `concern.resolved`.
+`POST /api/v1/candidates` also takes an optional `priorEngagement` object (see "Engagement before the offer").
+
+Outbound webhook events (HMAC-SHA256 signature in `x-intalent-signature`): `candidate.enrolled`, `candidate.confirmed`, `candidate.readiness_changed`, `candidate.joining_date_changed`, `candidate.status_changed`, `candidate.ready_for_onboarding`, `candidate.arrival_reported`, `concern.raised`, `concern.resolved`, `concern.sla_breached`.
 
 ## Architecture
 
@@ -146,7 +209,9 @@ Stack: Next.js 15 (App Router, server actions) on Cloudflare Workers via OpenNex
 
 ## Scripts
 
+`npm test` runs every file in `tests/` (`tests/security.test.ts`, `tests/joining.test.ts`, `tests/hrms.test.ts` alongside the engine tests).
+
 `npm run dev` · `npm run preview` (local Workers runtime) · `npm run deploy` · `npm test` (engine unit tests) · `npm run typecheck` · `npm run lint` · `npm run setup` · `npm run db:seed` · `npm run db:diff`
 
 ## Next (Phase 3 per brief)
-Joining confidence scoring and predictive dropout intelligence (once there is enough outcome data), engagement-effectiveness analysis (e.g. does a manager welcome raise conversion?), advanced enterprise analytics, and native connectors for specific HRIS/HCM vendors.
+Joining confidence scoring and predictive dropout intelligence (once there is enough outcome data), engagement-effectiveness analysis (e.g. does a manager welcome raise conversion?), advanced enterprise analytics, and native connectors for more HRIS/HCM vendors (BambooHR, Keka and HiBob are in place).

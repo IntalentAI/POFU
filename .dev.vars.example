@@ -9,7 +9,7 @@ APP_URL="http://localhost:3000"
 # ANTHROPIC_MODEL="claude-opus-5-5"
 # RESEND_API_KEY=""
 # EMAIL_FROM="Acme Joining Team <joining@acme.com>"
-# INBOUND_EMAIL_SECRET=""
+# INBOUND_EMAIL_SECRET=""     # sent by your email provider in the x-inbound-secret header
 # WHATSAPP_CLOUD_TOKEN=""
 # WHATSAPP_CLOUD_PHONE_ID=""
 # WHATSAPP_VERIFY_TOKEN=""
@@ -19,3 +19,12 @@ APP_URL="http://localhost:3000"
 # TWILIO_WHATSAPP_FROM="whatsapp:+14155238886"
 # TWILIO_SMS_FROM=""
 # TWILIO_VOICE_FROM=""        # enables real AI voice check-in calls (otherwise simulator)
+
+# Behaviour settings (see README → Settings and flags). All off by default.
+# WEBHOOK_ALLOW_UNVERIFIED="1"   # local testing of webhooks without secrets (ignored in production)
+# LINK_TOKEN_DAYS_AFTER_JOINING="30"
+# REPLY_GUARD_MODE="enforce"     # enforce | log | off
+# CONCERN_SLA_HOURS="high:4,medium:24,low:72"
+# CONCERN_SLA_ESCALATION="1"
+# HRMS_CONNECTORS_ENABLED="1"
+# CONNECTOR_SECRET_KEY=""        # 32+ characters; encrypts HRMS credentials
