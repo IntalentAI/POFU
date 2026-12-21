@@ -27,6 +27,7 @@ import { normaliseEndpoint, type InboundChannel } from "@/lib/inbound-routing";
 import { HRMS_PROVIDERS, type HrmsCredentials, type HrmsProvider, type HrmsSettings } from "@/lib/hrms";
 import { encryptJson } from "@/lib/hrms/secrets";
 import { parseSettings } from "@/lib/hrms/sync";
+import { ZOHO_DATE_FORMATS } from "@/lib/hrms/zoho-dates";
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 
@@ -545,6 +546,11 @@ export async function saveHrmsConnection(_: FormState, f: FormData): Promise<For
     subdomain: str(f, "subdomain").toLowerCase().replace(/[^a-z0-9-]/g, "") || undefined,
     environment: str(f, "environment") || undefined,
     defaultSite: str(f, "defaultSite") || undefined,
+    formLinkName: str(f, "formLinkName").replace(/[^A-Za-z0-9_]/g, "") || undefined,
+    employeeIdPrefix: str(f, "employeeIdPrefix").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 12) || undefined,
+    dateFormat: (ZOHO_DATE_FORMATS as readonly string[]).includes(str(f, "dateFormat")) ? str(f, "dateFormat") : undefined,
+    inboundIntegration: str(f, "inboundIntegration").slice(0, 100) || undefined,
+    readBackIntegration: str(f, "readBackIntegration").slice(0, 100) || undefined,
     omitListFields: f.get("omitListFields") === "on",
     pushOn: str(f, "pushOn") === "enrolled" ? "enrolled" : "ready_for_onboarding",
     startDateChanges: str(f, "startDateChanges") === "apply" ? "apply" : "flag",
@@ -552,6 +558,7 @@ export async function saveHrmsConnection(_: FormState, f: FormData): Promise<For
   const creds: HrmsCredentials = {
     apiKey: str(f, "apiKey") || undefined, clientId: str(f, "clientId") || undefined, clientSecret: str(f, "clientSecret") || undefined,
     serviceUserId: str(f, "serviceUserId") || undefined, token: str(f, "token") || undefined,
+    refreshToken: str(f, "refreshToken") || undefined,
   };
   const anyCreds = Object.values(creds).some(Boolean);
   let credentials = existing?.provider === provider ? existing.credentials : null;

@@ -113,15 +113,23 @@ Candidates talk to the companion by the workspace's companion name (Settings →
 `admin` users manage the workspace: settings, API keys, webhooks, channel numbers, the HRMS connection, unmatched-message review and adding other admins. `recruiter` and `hiring_manager` users work with candidates and get a clear refusal for admin-only actions.
 
 ### HRMS connectors
-Beyond the generic webhooks and onboarding API, a workspace can connect **BambooHR**, **Keka** or **HiBob** (Settings → HRMS connection) to create the new-joiner record and read back start-date changes:
+Beyond the generic webhooks and onboarding API, a workspace can connect **BambooHR**, **Keka**, **HiBob**, **Zoho People**, **Personio** or **PeopleStrong** (Settings → HRMS connection) to create the new-joiner record and read back start-date changes:
 
 | HRMS | Creates/updates | Reads start date | Auth |
 |---|---|---|---|
 | BambooHR | `POST /v1/employees/` (id from `Location`), `POST /v1/employees/{id}/` | `GET /v1/employees/{id}/?fields=hireDate` | API key (Basic) |
 | Keka | `POST /api/v1/hire/preboarding/candidates`, `PUT …/{id}` | `GET …/{id}` (`expectedDateOfJoining`) | Client id, secret and API key → token from `login.keka.com/connect/token` (`grant_type=kekaapi`) |
 | HiBob | `POST /v1/people`, `PUT /v1/people/{id}` (`work.startDate`) | `POST /v1/people/{id}` with `fields` | Service user id and token (Basic) |
+| Zoho People | `POST /people/api/forms/json/{form}/insertRecord` (id `response.result.pkId`), `…/updateRecord` (`Dateofjoining`) | `GET /people/api/forms/{form}/getDataByID?recordId=` | Client id, secret and refresh token (Self Client, scopes `ZOHOPEOPLE.forms.CREATE,UPDATE,READ`) → token from `accounts.zoho.{dc}/oauth/v2/token`; data centre per workspace |
+| Personio | `POST /v2/persons` with one employment (status `ONBOARDING`), `PATCH /v2/persons/{id}/employments/{employmentId}` | `GET /v2/persons/{id}/employments` (`employment_start_date`) | Client id and secret → token from `POST /v2/auth/token` (`client_credentials`) |
+| PeopleStrong | `POST /api/integrationframework/inbound?integrationName=…` (`Action` Create/Update) | Optional: `POST /api/integrationframework/outbound?flag=3&integrationName=…` (`DateOfJoining`) | Client id and secret (Basic) → 5-minute token from `/client-config/api/kong/generateToken`; `apikey` header |
 
 The record is created when all required documents are verified (or on enrolment, per workspace) and updated when the joining date changes. The hourly sweep reads start dates back: a difference is raised to the recruiter as a joining-date concern by default, or applied directly if the workspace chooses. Assumptions to confirm against a customer tenant before go-live: Keka's token endpoint and the shape of its create/read responses; HiBob's update and read endpoints; BambooHR department/location values must already exist in BambooHR (or switch them off). Connector code is in `src/lib/hrms/`; tests use fake `fetch` implementations.
+
+Each connector sends only the basics: name, email, phone, job title, department, location and joining date (fewer where the HRMS needs its own ids). Nothing about pay or identity documents is sent. To confirm on a real account before go-live:
+- **Zoho People:** the `/people/api/…` path prefix (some Zoho samples omit `/people`); the field label names on the customer's form (`FirstName`, `LastName`, `EmailID`, `Mobile`, `Designation`, `Department`, `LocationName`, `Dateofjoining`, `EmployeeID`); whether Designation/Department/Location are lookups that need ids (switch department/location off if so); `EmployeeID` is mandatory unless the organisation auto-numbers (set a prefix, which becomes prefix + the end of our candidate id); the organisation's date format; that `isNonUser=true` adds the profile without inviting the joiner.
+- **Personio:** department and office need Personio ids and phone has no v2 person field, so these aren't sent; that status `ONBOARDING` is accepted on create; which employment to use when a person has several (we prefer `ONBOARDING`).
+- **PeopleStrong:** the public docs cover only the token and outbound (read) integrations. The inbound path, body shape and integration name come from PeopleStrong's integrations team; field names follow the outbound Employee Master Data (`FirstName`, `LastName`, `PersonalMaildID`, `MobileNumber`, `DesignationName`, `OrgUnit1`, `WorksiteName`, `DateOfJoining`). Also confirm the token field in the token response and the id the inbound response returns (without one, the record is keyed by the joiner's email). Read-back is off unless an outbound integration is named, because reading an outbound integration may move a marker other consumers rely on.
 
 ### Engagement before the offer
 `POST /api/v1/candidates` accepts an optional `priorEngagement` object from the hiring process:
@@ -234,9 +242,9 @@ Stack: Next.js 15 (App Router, server actions) on Cloudflare Workers via OpenNex
 
 ## Scripts
 
-`npm test` runs every file in `tests/` (`tests/security.test.ts`, `tests/joining.test.ts`, `tests/hrms.test.ts` and the `tests/marley-*.test.ts` files alongside the engine tests).
+`npm test` runs every file in `tests/` (`tests/security.test.ts`, `tests/joining.test.ts`, `tests/hrms.test.ts`, `tests/hrms-more.test.ts` and the `tests/marley-*.test.ts` files alongside the engine tests).
 
 `npm run dev` · `npm run preview` (local Workers runtime) · `npm run deploy` · `npm test` (engine unit tests) · `npm run typecheck` · `npm run lint` · `npm run setup` · `npm run db:seed` · `npm run db:diff`
 
 ## Next (Phase 3 per brief)
-Joining confidence scoring and predictive dropout intelligence (once there is enough outcome data), engagement-effectiveness analysis (e.g. does a manager welcome raise conversion?), advanced enterprise analytics, and native connectors for more HRIS/HCM vendors (BambooHR, Keka and HiBob are in place).
+Joining confidence scoring and predictive dropout intelligence (once there is enough outcome data), engagement-effectiveness analysis (e.g. does a manager welcome raise conversion?), advanced enterprise analytics, and native connectors for more HRIS/HCM vendors (BambooHR, Keka, HiBob, Zoho People, Personio and PeopleStrong are in place).

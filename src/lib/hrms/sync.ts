@@ -26,10 +26,11 @@ async function activeConnection(orgId: string) {
   return { conn, settings, provider, connector };
 }
 
-export function toNewJoiner(c: Pick<Candidate, "firstName" | "lastName" | "email" | "phone" | "position" | "department" | "location" | "joiningDate">): NewJoiner {
+export function toNewJoiner(c: Pick<Candidate, "firstName" | "lastName" | "email" | "phone" | "position" | "department" | "location" | "joiningDate"> & { id?: string }): NewJoiner {
   return {
     firstName: c.firstName, lastName: c.lastName, email: c.email, phone: c.phone, position: c.position,
     department: c.department, location: c.location, joiningDate: toDateInput(c.joiningDate),
+    ...(c.id ? { ref: c.id } : {}),
   };
 }
 

@@ -1,5 +1,11 @@
 "use client";
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
+import { ZOHO_DATE_FORMATS } from "@/lib/hrms/zoho-dates";
+
+const ZOHO_DCS: [string, string][] = [
+  ["com", "zoho.com (US)"], ["in", "zoho.in (India)"], ["eu", "zoho.eu (Europe)"], ["com.au", "zoho.com.au (Australia)"],
+  ["jp", "zoho.jp (Japan)"], ["ca", "zohocloud.ca (Canada)"], ["sa", "zoho.sa (Saudi Arabia)"], ["com.cn", "zoho.com.cn (China)"],
+];
 import { addChannelEndpoint, createApiKey, inviteTeammate, saveHrmsConnection } from "../actions";
 
 export function InviteForm({ canAddAdmins }: { canAddAdmins: boolean }) {
@@ -51,18 +57,49 @@ type Hrms = { provider: string; enabled: boolean; hasCredentials: boolean; setti
 
 export function HrmsForm({ current, available }: { current: Hrms; available: boolean }) {
   const [state, action, pending] = useActionState(saveHrmsConnection, undefined);
+  const [provider, setProvider] = useState(current?.provider ?? "bamboohr");
   const s = current?.settings ?? {};
   const v = (k: string) => (typeof s[k] === "string" ? (s[k] as string) : "");
+  const is = (...p: string[]) => p.includes(provider);
   return (
     <form action={action} className="grid gap-2 sm:grid-cols-2">
       <div><label className="label">HRMS</label>
-        <select name="provider" defaultValue={current?.provider ?? "bamboohr"} className="input">
+        <select name="provider" value={provider} onChange={(e) => setProvider(e.target.value)} className="input">
           <option value="bamboohr">BambooHR</option><option value="keka">Keka</option><option value="hibob">HiBob</option>
+          <option value="zoho_people">Zoho People</option><option value="personio">Personio</option><option value="peoplestrong">PeopleStrong</option>
         </select>
       </div>
-      <div><label className="label">Company subdomain (BambooHR, Keka)</label><input name="subdomain" defaultValue={v("subdomain")} placeholder="acme" className="input" /></div>
-      <div><label className="label">Environment (Keka host, or HiBob sandbox)</label><input name="environment" defaultValue={v("environment")} placeholder="keka · sandbox" className="input" /></div>
-      <div><label className="label">Default site (HiBob)</label><input name="defaultSite" defaultValue={v("defaultSite")} placeholder="New York" className="input" /></div>
+      {is("bamboohr", "keka", "peoplestrong") && (
+        <div><label className="label">Company subdomain</label><input name="subdomain" defaultValue={v("subdomain")} placeholder="acme" className="input" /></div>
+      )}
+      {is("keka", "hibob") && (
+        <div><label className="label">Environment (Keka host, or HiBob sandbox)</label><input name="environment" defaultValue={v("environment")} placeholder="keka · sandbox" className="input" /></div>
+      )}
+      {is("zoho_people") && (
+        <>
+          <div><label className="label">Zoho data centre</label>
+            <select name="environment" defaultValue={v("environment") || "com"} className="input">
+              {ZOHO_DCS.map(([dc, name]) => <option key={dc} value={dc}>{name}</option>)}
+            </select>
+          </div>
+          <div><label className="label">Form link name</label><input name="formLinkName" defaultValue={v("formLinkName")} placeholder="employee" className="input" /></div>
+          <div><label className="label">Employee ID prefix (blank if Zoho numbers employees)</label><input name="employeeIdPrefix" defaultValue={v("employeeIdPrefix")} placeholder="NJ-" className="input" /></div>
+          <div><label className="label">Organisation date format</label>
+            <select name="dateFormat" defaultValue={v("dateFormat") || "dd-MMM-yyyy"} className="input">
+              {ZOHO_DATE_FORMATS.map((f) => <option key={f} value={f}>{f}</option>)}
+            </select>
+          </div>
+        </>
+      )}
+      {is("hibob") && (
+        <div><label className="label">Default site</label><input name="defaultSite" defaultValue={v("defaultSite")} placeholder="New York" className="input" /></div>
+      )}
+      {is("peoplestrong") && (
+        <>
+          <div><label className="label">Inbound integration name (from PeopleStrong)</label><input name="inboundIntegration" defaultValue={v("inboundIntegration")} className="input" /></div>
+          <div><label className="label">Outbound integration to read start dates (optional)</label><input name="readBackIntegration" defaultValue={v("readBackIntegration")} placeholder="Employee Basic Detail Data" className="input" /></div>
+        </>
+      )}
       <div><label className="label">Create the new-joiner record</label>
         <select name="pushOn" defaultValue={v("pushOn") || "ready_for_onboarding"} className="input">
           <option value="ready_for_onboarding">When all documents are verified</option><option value="enrolled">On enrolment</option>
@@ -74,14 +111,25 @@ export function HrmsForm({ current, available }: { current: Hrms; available: boo
         </select>
       </div>
       <div className="sm:col-span-2 mt-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">
-        Credentials {current?.hasCredentials ? "(saved; leave blank to keep)" : ""}
+        Credentials {current?.hasCredentials && current.provider === provider ? "(saved; leave blank to keep)" : ""}
       </div>
-      <input name="apiKey" type="password" autoComplete="off" placeholder="API key (BambooHR, Keka)" className="input" />
-      <input name="clientId" autoComplete="off" placeholder="Client ID (Keka)" className="input" />
-      <input name="clientSecret" type="password" autoComplete="off" placeholder="Client secret (Keka)" className="input" />
-      <input name="serviceUserId" autoComplete="off" placeholder="Service user ID (HiBob)" className="input" />
-      <input name="token" type="password" autoComplete="off" placeholder="Service user token (HiBob)" className="input" />
-      <label className="flex items-center gap-2 text-xs text-zinc-600"><input type="checkbox" name="omitListFields" defaultChecked={Boolean(s.omitListFields)} /> BambooHR: don&apos;t send department/location</label>
+      {is("bamboohr", "keka", "peoplestrong") && <input name="apiKey" type="password" autoComplete="off" placeholder="API key" className="input" />}
+      {is("keka", "zoho_people", "personio", "peoplestrong") && (
+        <>
+          <input name="clientId" autoComplete="off" placeholder="Client ID" className="input" />
+          <input name="clientSecret" type="password" autoComplete="off" placeholder="Client secret" className="input" />
+        </>
+      )}
+      {is("zoho_people") && <input name="refreshToken" type="password" autoComplete="off" placeholder="Refresh token" className="input" />}
+      {is("hibob") && (
+        <>
+          <input name="serviceUserId" autoComplete="off" placeholder="Service user ID" className="input" />
+          <input name="token" type="password" autoComplete="off" placeholder="Service user token" className="input" />
+        </>
+      )}
+      {is("bamboohr", "zoho_people") && (
+        <label className="flex items-center gap-2 text-xs text-zinc-600 sm:col-span-2"><input type="checkbox" name="omitListFields" defaultChecked={Boolean(s.omitListFields)} /> Don&apos;t send department/location</label>
+      )}
       <label className="flex items-center gap-2 text-xs text-zinc-600 sm:col-span-2">
         <input type="checkbox" name="enabled" defaultChecked={current?.enabled} disabled={!available} /> Connection on
         {!available && <span className="text-amber-700">(HRMS connectors are switched off for this deployment)</span>}

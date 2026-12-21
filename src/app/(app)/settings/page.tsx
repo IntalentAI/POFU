@@ -191,7 +191,7 @@ export default async function SettingsPage() {
         )}
       </Section>
 
-      <Section id="hrms" title="HRMS connection" desc="Create the new joiner in your HRMS and pick up start-date changes made there. BambooHR, Keka and HiBob are supported; any other system can use the API and webhooks below.">
+      <Section id="hrms" title="HRMS connection" desc="Create the new joiner in your HRMS and pick up start-date changes made there. BambooHR, Keka, HiBob, Zoho People, Personio and PeopleStrong are supported; any other system can use the API and webhooks below.">
         {admin ? (
           <HrmsForm
             available={hrmsEnabled()}
