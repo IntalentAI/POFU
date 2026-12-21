@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { db } from "@/lib/db";
+import { portalLinkUsable, tokenWorthLookingUp } from "@/lib/link-access";
 import { daysBetween, fmtDate } from "@/lib/dates";
 import { ITEM_STATUS_LABEL, isDone } from "@/lib/checklist";
 import { SubmitButton } from "@/components/submit-button";
@@ -26,6 +27,7 @@ function Card({ title, children, id }: { title: string; children: React.ReactNod
 
 export default async function JoiningPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
+  if (!tokenWorthLookingUp(token)) notFound();
   const c = await db.candidate.findUnique({
     where: { portalToken: token },
     include: {
@@ -36,7 +38,7 @@ export default async function JoiningPage({ params }: { params: Promise<{ token:
       welcomes: { where: { status: "delivered" }, orderBy: { deliveredAt: "asc" } },
     },
   });
-  if (!c || c.status === "offer_rescinded") notFound();
+  if (!c || c.status === "offer_rescinded" || !portalLinkUsable(token, c)) notFound();
   const org = c.org;
   const days = daysBetween(new Date(), c.joiningDate);
   const active = c.status === "pre_joining";

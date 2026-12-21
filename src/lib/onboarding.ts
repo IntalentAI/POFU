@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { db } from "./db";
 import { DEFAULT_STEPS } from "./engine/default-campaign";
 import { DEFAULT_CHECKLIST } from "./checklist";
+import { DEFAULT_COMPANION_NAME } from "./constants";
 
 export const DEFAULT_KNOWLEDGE = [
   { category: "Documents", question: "What documents do I need to submit?", answer: "Everything you need is listed under \"Things to complete\" on your joining page, where you can upload each item securely. Please don't share documents in chat." },
@@ -43,7 +44,7 @@ export async function createWorkspace(input: { company: string; name: string; em
   const base = input.company.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "workspace";
   let slug = base;
   for (let i = 2; await db.organization.findUnique({ where: { slug } }); i++) slug = `${base}-${i}`;
-  const org = await db.organization.create({ data: { name: input.company, slug, timezone: validTimeZone(input.timezone) } });
+  const org = await db.organization.create({ data: { name: input.company, slug, companionName: DEFAULT_COMPANION_NAME, timezone: validTimeZone(input.timezone) } });
   await createDefaultCampaign(org.id);
   await db.knowledgeItem.createMany({ data: DEFAULT_KNOWLEDGE.map((k) => ({ ...k, orgId: org.id })) });
   await createDefaultChecklist(org.id);

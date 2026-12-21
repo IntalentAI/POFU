@@ -1,3 +1,10 @@
+/**
+ * Default name of the candidate-facing AI companion. Every message a candidate receives
+ * (journeys, replies, portal, voice calls) uses the workspace's companion name; new
+ * workspaces start with this one. Workspaces keep any name they already set.
+ */
+export const DEFAULT_COMPANION_NAME = "Sanya";
+
 export const CHANNELS = ["whatsapp", "email", "sms"] as const;
 export type Channel = (typeof CHANNELS)[number] | "web";
 
@@ -61,8 +68,10 @@ export const WEBHOOK_EVENTS = [
   "candidate.joining_date_changed",
   "candidate.status_changed",
   "candidate.ready_for_onboarding",
+  "candidate.arrival_reported",
   "concern.raised",
   "concern.resolved",
+  "concern.sla_breached",
 ] as const;
 
 // Languages the companion can converse and send journeys in (Claude translates; the rules engine replies in English).

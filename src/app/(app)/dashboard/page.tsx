@@ -5,6 +5,11 @@ import { getAnalytics } from "@/lib/analytics";
 import { addDays, daysBetween, fmtDate, fmtDateTime, startOfDayUTC } from "@/lib/dates";
 import { parseReasons } from "@/lib/engine/readiness";
 import { recommendAction } from "@/lib/recommend";
+import { slaHours, slaState } from "@/lib/sla";
+import { adminRefusal } from "@/lib/roles";
+import { CONCERN_CATEGORIES, type ConcernCategory } from "@/lib/constants";
+import { confirmArrival } from "../actions";
+import { SubmitButton } from "@/components/submit-button";
 import { Avatar, Empty, PageHeader, ReadinessBadge, ReadinessDot, ReasonList, StatCard } from "@/components/ui";
 
 const SEVERITY_ORDER: Record<string, number> = { intervention_required: 0, needs_attention: 1, on_track: 2 };
@@ -14,7 +19,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const { welcome } = await searchParams;
   const now = new Date();
   const today = startOfDayUTC(now);
-  const [stats, attention, thisWeek, activity, total] = await Promise.all([
+  const [stats, attention, thisWeek, activity, total, arrivals, openConcerns, toReview] = await Promise.all([
     getAnalytics(user.orgId),
     db.candidate.findMany({
       where: { orgId: user.orgId, status: "pre_joining", readiness: { not: "on_track" } },
@@ -25,12 +30,17 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       orderBy: { joiningDate: "asc" },
     }),
     db.event.findMany({
-      where: { candidate: { orgId: user.orgId }, type: { in: ["confirmed", "concern_raised", "concern_resolved", "joining_date_changed", "status_changed", "enrolled", "opted_out"] } },
+      where: { candidate: { orgId: user.orgId }, type: { in: ["confirmed", "concern_raised", "concern_resolved", "joining_date_changed", "status_changed", "enrolled", "opted_out", "arrival_reported", "concern_escalated"] } },
       include: { candidate: { select: { id: true, firstName: true, lastName: true } } },
       orderBy: { createdAt: "desc" }, take: 12,
     }),
     db.candidate.count({ where: { orgId: user.orgId } }),
+    db.candidate.findMany({ where: { orgId: user.orgId, status: "pre_joining", arrivalReportedAt: { not: null } }, orderBy: { arrivalReportedAt: "asc" } }),
+    db.concern.findMany({ where: { orgId: user.orgId, status: "open", candidate: { status: "pre_joining" } }, include: { candidate: { select: { id: true, firstName: true, lastName: true } }, assignee: { select: { name: true } } }, orderBy: { createdAt: "asc" } }),
+    adminRefusal(user, "review_inbound") === null ? db.inboundReview.count({ where: { orgId: user.orgId, resolvedAt: null } }) : Promise.resolve(0),
   ]);
+  const hours = slaHours();
+  const overdue = openConcerns.filter((k) => slaState(k, now, hours).overdue);
   attention.sort((a, b) => SEVERITY_ORDER[a.readiness] - SEVERITY_ORDER[b.readiness] || a.joiningDate.getTime() - b.joiningDate.getTime());
 
   return (
@@ -59,8 +69,50 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         <StatCard label="Intervention required" value={stats.readiness.intervention_required} tone={stats.readiness.intervention_required ? "danger" : undefined} href="/candidates?readiness=intervention_required" />
         <StatCard label="Needs attention" value={stats.readiness.needs_attention} tone={stats.readiness.needs_attention ? "warning" : undefined} href="/candidates?readiness=needs_attention" />
         <StatCard label="Joining conversion" value={stats.conversion === null ? "—" : `${stats.conversion}%`} hint={`${stats.joined} joined · ${stats.dropped} did not`} href="/analytics" tone="good" />
-        <StatCard label="Open concerns" value={stats.openConcerns} hint={stats.avgResolutionHours !== null ? `avg ${stats.avgResolutionHours}h to resolve` : undefined} />
+        <StatCard label="Open concerns" value={stats.openConcerns} tone={overdue.length ? "danger" : undefined} hint={overdue.length ? `${overdue.length} overdue` : stats.avgResolutionHours !== null ? `avg ${stats.avgResolutionHours}h to resolve` : undefined} />
       </div>
+
+      {(arrivals.length > 0 || overdue.length > 0 || toReview > 0) && (
+        <div className="mt-6 grid gap-6 lg:grid-cols-2">
+          {arrivals.length > 0 && (
+            <section className="card">
+              <div className="border-b border-zinc-100 px-5 py-3"><h2 className="h2">Arrivals to confirm <span className="ml-1 text-zinc-400">{arrivals.length}</span></h2></div>
+              <ul className="divide-y divide-zinc-100">
+                {arrivals.map((c) => (
+                  <li key={c.id} className="flex items-center gap-3 px-5 py-2.5">
+                    <Link href={`/candidates/${c.id}`} className="min-w-0 flex-1 hover:underline">
+                      <div className="truncate text-sm font-medium">{c.firstName} {c.lastName}</div>
+                      <div className="truncate text-xs text-zinc-500">Said they arrived {fmtDateTime(c.arrivalReportedAt, user.org.timezone)}</div>
+                    </Link>
+                    <form action={confirmArrival.bind(null, c.id)}><SubmitButton className="btn-primary py-1 text-xs">Confirm joined</SubmitButton></form>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {overdue.length > 0 && (
+            <section className="card">
+              <div className="border-b border-zinc-100 px-5 py-3"><h2 className="h2">Overdue responses <span className="ml-1 text-red-600">{overdue.length}</span></h2></div>
+              <ul className="divide-y divide-zinc-100">
+                {overdue.map((k) => (
+                  <li key={k.id}>
+                    <Link href={`/candidates/${k.candidate.id}`} className="block px-5 py-2.5 hover:bg-zinc-50">
+                      <div className="text-sm"><span className="font-medium">{k.candidate.firstName} {k.candidate.lastName}</span> · {CONCERN_CATEGORIES[k.category as ConcernCategory]?.label ?? k.category}</div>
+                      <div className="text-xs text-red-700">Was due {fmtDateTime(slaState(k, now, hours).dueAt, user.org.timezone)} · {k.assignee?.name ?? "Unassigned"}</div>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {toReview > 0 && (
+            <section className="card p-5">
+              <h2 className="h2">Messages to review <span className="ml-1 text-zinc-400">{toReview}</span></h2>
+              <p className="mt-1 text-sm text-zinc-600">Inbound messages that couldn&apos;t be matched to exactly one candidate. <Link href="/settings#numbers" className="text-brand-700 underline">Review them</Link></p>
+            </section>
+          )}
+        </div>
+      )}
 
       <div className="mt-6 grid gap-6 xl:grid-cols-3">
         <section className="card xl:col-span-2">

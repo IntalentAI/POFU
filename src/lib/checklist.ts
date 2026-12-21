@@ -4,6 +4,7 @@ import { addDays, fmtDate, startOfDayUTC } from "./dates";
 import { logEvent } from "./events";
 import { emitWebhook } from "./webhooks";
 import { signFileLink } from "./storage";
+import { pushNewJoiner } from "./hrms/sync";
 
 // Default employer checklist (brief §7). Employers edit it in Settings; it is copied to
 // each candidate on enrollment, so a later template change doesn't alter existing candidates.
@@ -86,6 +87,7 @@ export async function checkOnboardingReady(candidateId: string) {
     await db.candidate.update({ where: { id: c.id }, data: { onboardingReadyAt: new Date() } });
     await logEvent(c.id, "onboarding_ready", "All required documents verified — ready for onboarding handoff");
     await emitWebhook(c.orgId, "candidate.ready_for_onboarding", onboardingPayload(c));
+    await pushNewJoiner(c.id, "ready_for_onboarding").catch(() => null);
   } else if (!ready && c.onboardingReadyAt) {
     await db.candidate.update({ where: { id: c.id }, data: { onboardingReadyAt: null } });
   }

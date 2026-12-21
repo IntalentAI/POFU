@@ -1,6 +1,7 @@
 import { db } from "./db";
 import { addDays, daysBetween, startOfDayUTC } from "./dates";
 import { CONCERN_CATEGORIES, type ConcernCategory } from "./constants";
+import { slaHours, slaState } from "./sla";
 
 type Row = { key: string; accepted: number; joined: number; dropped: number; pending: number; conversion: number | null };
 
@@ -17,6 +18,8 @@ export async function getAnalytics(orgId: string, sinceDays = 180, now = new Dat
     },
   });
   const concerns = await db.concern.findMany({ where: { orgId, createdAt: { gte: since } } });
+  // Replies the output check held back (the companion's draft discussed pay, dates or commitments).
+  const heldReplies = await db.message.count({ where: { candidate: { orgId }, createdAt: { gte: since }, analysis: { contains: '"heldDraft"' } } });
 
   const joined = candidates.filter((c) => c.status === "joined");
   const dropped = candidates.filter((c) => c.status === "dropped");
@@ -42,6 +45,24 @@ export async function getAnalytics(orgId: string, sinceDays = 180, now = new Dat
   const avgResolutionHours = resolved.length
     ? Math.round(resolved.reduce((s, c) => s + (c.resolvedAt!.getTime() - c.createdAt.getTime()), 0) / resolved.length / 3600_000)
     : null;
+
+  // Escalation response times against the per-severity targets.
+  const hours = slaHours();
+  const slaResolved = resolved.map((c) => slaState(c, now, hours).met);
+  const slaMetRate = slaResolved.length ? Math.round((slaResolved.filter(Boolean).length / slaResolved.length) * 100) : null;
+  const overdueOpen = concerns.filter((c) => slaState(c, now, hours).overdue).length;
+
+  // Engagement by the candidate's preferred channel.
+  const channelMap = new Map<string, { key: string; candidates: number; replied: number }>();
+  for (const c of candidates) {
+    const r = channelMap.get(c.preferredChannel) ?? { key: c.preferredChannel, candidates: 0, replied: 0 };
+    r.candidates++;
+    if (c._count.messages > 0) r.replied++;
+    channelMap.set(c.preferredChannel, r);
+  }
+  const byChannel = [...channelMap.values()]
+    .map((r) => ({ ...r, replyRate: Math.round((r.replied / r.candidates) * 100) }))
+    .sort((a, b) => b.candidates - a.candidates);
 
   const group = (keyOf: (c: (typeof candidates)[number]) => string): Row[] => {
     const map = new Map<string, Row>();
@@ -106,6 +127,8 @@ export async function getAnalytics(orgId: string, sinceDays = 180, now = new Dat
     engagementRate: candidates.length ? Math.round((engaged / candidates.length) * 100) : null,
     openConcerns: concerns.filter((c) => c.status === "open").length,
     avgResolutionHours,
+    slaMetRate, overdueOpen, heldReplies, byChannel,
+    arrivalsToConfirm: pre.filter((c) => c.arrivalReportedAt).length,
     dropoutReasons,
     concernsByCategory,
     byRecruiter: group((c) => c.recruiter?.name ?? "Unassigned"),

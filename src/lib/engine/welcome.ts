@@ -5,6 +5,7 @@ import { logEvent } from "../events";
 import { sendMessage } from "../channels";
 import { deliverToCandidate } from "./outbound";
 import { render, templateVars } from "./template";
+import { newLinkToken } from "../link-tokens";
 
 const appUrl = () => (process.env.APP_URL || "http://localhost:3000").replace(/\/$/, "");
 export const welcomeRecordUrl = (token: string) => `${appUrl()}/welcome/${token}`;
@@ -22,7 +23,7 @@ export async function requestWelcome(candidate: Candidate, org: Organization, op
   });
   if (!welcome) {
     welcome = await db.welcomeMessage.create({
-      data: { candidateId: candidate.id, authorName: candidate.hiringManagerName || "Hiring manager", authorEmail: candidate.hiringManagerEmail },
+      data: { token: newLinkToken(), candidateId: candidate.id, authorName: candidate.hiringManagerName || "Hiring manager", authorEmail: candidate.hiringManagerEmail },
     });
   }
   const days = daysBetween(new Date(), candidate.joiningDate);

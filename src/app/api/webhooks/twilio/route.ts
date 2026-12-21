@@ -9,9 +9,13 @@ export async function POST(req: Request) {
   if (!validTwilioRequest(req, params)) return new Response("Invalid signature", { status: 403 });
   const from = params.get("From") ?? "";
   const body = params.get("Body") ?? "";
-  const candidate = await findCandidateByContact({ phone: from.replace(/^whatsapp:/, "") });
-  if (candidate && body.trim()) {
-    await handleInboundMessage(candidate.id, body, from.startsWith("whatsapp:") ? "whatsapp" : "sms", params.get("MessageSid") ?? undefined);
+  const channel = from.startsWith("whatsapp:") ? "whatsapp" : "sms";
+  if (body.trim()) {
+    const candidate = await findCandidateByContact(
+      { phone: from.replace(/^whatsapp:/, "") },
+      { channel, addresses: [params.get("To")], body },
+    );
+    if (candidate) await handleInboundMessage(candidate.id, body, channel, params.get("MessageSid") ?? undefined);
   }
   return new Response("<Response></Response>", { headers: { "content-type": "text/xml" } });
 }

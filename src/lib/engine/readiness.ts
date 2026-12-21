@@ -3,33 +3,40 @@ import { daysBetween, fmtDate } from "../dates";
 import { logEvent } from "../events";
 import { emitWebhook } from "../webhooks";
 import type { Readiness } from "../constants";
+import { parsePriorEngagement, priorEngagementReason } from "../prior-engagement";
 
 export type Reason = { tone: "positive" | "info" | "warning" | "danger"; text: string };
 
-/**
- * Explainable, rules-based joining readiness (spec §3). Every status comes with the
- * indicators that produced it; no opaque score. A lack of response alone only raises
- * "needs attention", never "intervention required".
- */
-export async function evaluateReadiness(candidateId: string, now = new Date()) {
-  const c = await db.candidate.findUniqueOrThrow({
-    where: { id: candidateId },
-    include: {
-      org: { select: { timezone: true } },
-      checklist: { where: { required: true } },
-      concerns: { where: { status: "open" }, orderBy: { createdAt: "desc" } },
-      scheduled: { where: { status: "sent", kind: { in: ["pulse", "message"] }, stepKey: { not: "welcome" } }, orderBy: { sentAt: "desc" }, take: 3 },
-    },
-  });
-  if (c.status !== "pre_joining") return c;
+type ReadinessInput = {
+  status: string;
+  joiningDate: Date;
+  originalJoiningDate: Date;
+  offerAcceptedAt: Date;
+  lastConfirmedAt: Date | null;
+  lastInboundAt: Date | null;
+  optedOut: boolean;
+  arrivalReportedAt?: Date | null;
+  priorEngagement?: string | null;
+  org: { timezone: string };
+  checklist: { status: string; dueDate: Date | null }[];
+  concerns: { severity: string; summary: string }[];
+  scheduled: { sentAt: Date | null }[];
+};
 
+const ORDER: Readiness[] = ["on_track", "needs_attention", "intervention_required"];
+
+/** Pure readiness rules: the level and the indicators behind it. */
+export function computeReadiness(c: ReadinessInput, now = new Date()): { level: Readiness; reasons: Reason[] } {
   const reasons: Reason[] = [];
   let level: Readiness = "on_track";
   const raise = (l: Readiness) => {
-    const order: Readiness[] = ["on_track", "needs_attention", "intervention_required"];
-    if (order.indexOf(l) > order.indexOf(level)) level = l;
+    if (ORDER.indexOf(l) > ORDER.indexOf(level)) level = l;
   };
   const daysToJoin = daysBetween(now, c.joiningDate);
+
+  if (c.arrivalReportedAt) {
+    reasons.push({ tone: "positive", text: "Said they have arrived. Confirm to mark them joined" });
+  }
 
   for (const concern of c.concerns) {
     reasons.push({ tone: concern.severity === "high" ? "danger" : "warning", text: concern.summary });
@@ -71,6 +78,15 @@ export async function evaluateReadiness(candidateId: string, now = new Date()) {
     reasons.push({ tone: "info", text: `Last replied ${fmtDate(c.lastInboundAt, { year: undefined, timeZone: c.org.timezone })}` });
   }
 
+  // Engagement before the offer (handed over by the hiring process): context, capped at "needs attention".
+  const prior = parsePriorEngagement(c.priorEngagement);
+  if (prior) {
+    const confirmedSinceOffer = Boolean(c.lastConfirmedAt && c.lastConfirmedAt >= c.offerAcceptedAt);
+    const p = priorEngagementReason(prior, confirmedSinceOffer);
+    reasons.push(p.reason);
+    raise(p.raiseTo);
+  }
+
   if (daysBetween(c.originalJoiningDate, c.joiningDate) !== 0) {
     reasons.push({ tone: "info", text: `Joining date moved from ${fmtDate(c.originalJoiningDate)} to ${fmtDate(c.joiningDate)}` });
   }
@@ -81,7 +97,27 @@ export async function evaluateReadiness(candidateId: string, now = new Date()) {
   if (c.concerns.length === 0 && level === "on_track") {
     reasons.push({ tone: "positive", text: "No unresolved concerns" });
   }
+  return { level, reasons };
+}
 
+/**
+ * Explainable, rules-based joining readiness (spec §3). Every status comes with the
+ * indicators that produced it; no opaque score. A lack of response alone only raises
+ * "needs attention", never "intervention required".
+ */
+export async function evaluateReadiness(candidateId: string, now = new Date()) {
+  const c = await db.candidate.findUniqueOrThrow({
+    where: { id: candidateId },
+    include: {
+      org: { select: { timezone: true } },
+      checklist: { where: { required: true } },
+      concerns: { where: { status: "open" }, orderBy: { createdAt: "desc" } },
+      scheduled: { where: { status: "sent", kind: { in: ["pulse", "message"] }, stepKey: { not: "welcome" } }, orderBy: { sentAt: "desc" }, take: 3 },
+    },
+  });
+  if (c.status !== "pre_joining") return c;
+
+  const { level, reasons } = computeReadiness(c, now);
   const changed = c.readiness !== level;
   const updated = await db.candidate.update({
     where: { id: c.id },

@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 import { daysBetween, parseDateOnly } from "@/lib/dates";
 import { enrollCandidate } from "@/lib/engine/actions";
 import { runDueEngagements } from "@/lib/engine/dispatcher";
+import { PriorEngagementSchema } from "@/lib/prior-engagement";
 
 const dateStr = z.string().refine((s) => parseDateOnly(s) !== null, "Expected YYYY-MM-DD");
 
@@ -25,6 +26,8 @@ const EnrollSchema = z.object({
   recruiterEmail: z.string().email().optional(),
   offerAcceptedAt: dateStr.optional(),
   joiningDate: dateStr,
+  // Engagement signals from before the offer (shown to recruiters as a readiness indicator).
+  priorEngagement: PriorEngagementSchema.optional(),
 }).refine((v) => v.email || v.phone, "email or phone is required");
 
 export async function GET(req: Request) {

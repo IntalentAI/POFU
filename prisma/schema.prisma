@@ -17,6 +17,8 @@ model Organization {
   name            String
   slug            String   @unique
   timezone        String   @default("UTC")
+  // New workspaces get DEFAULT_COMPANION_NAME ("Sanya", src/lib/constants.ts), set by the app.
+  // The column default is left as-is: changing it on D1 would need a table rebuild.
   companionName   String   @default("Alex")
   brandColor      String   @default("#5b3fa0")
   defaultChannel  String   @default("whatsapp") // whatsapp | email | sms
@@ -37,6 +39,9 @@ model Organization {
   checklist  ChecklistTemplateItem[]
   apiKeys    ApiKey[]
   webhooks   Webhook[]
+  channelEndpoints ChannelEndpoint[]
+  inboundReviews   InboundReview[]
+  hrmsConnection   HrmsConnection?
 }
 
 model User {
@@ -89,7 +94,14 @@ model Candidate {
   firstDayNotes       String?
   voiceConsentAt      DateTime? // candidate agreed to AI voice check-in calls
   onboardingReadyAt   DateTime? // all required checklist items verified
-  portalToken         String    @unique @default(cuid())
+  // Joining-page link token: 32 random bytes, base64url (src/lib/link-tokens.ts). Set by the app.
+  portalToken         String    @unique
+  portalTokenRevokedAt DateTime?
+  arrivalReportedAt   DateTime? // candidate said they arrived on Day 1; waits for recruiter confirmation
+  priorEngagement     String? // JSON: engagement signals from before the offer (src/lib/prior-engagement.ts)
+  hrmsProvider        String? // bamboohr | keka | hibob
+  hrmsEmployeeId      String? // id of the new-joiner record in the HRMS
+  hrmsSyncedAt        DateTime?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
@@ -200,6 +212,7 @@ model Concern {
   resolution      String?
   createdAt       DateTime  @default(now())
   resolvedAt      DateTime?
+  escalatedAt     DateTime? // response-time target missed and escalation sent
 
   org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   candidate Candidate    @relation(fields: [candidateId], references: [id], onDelete: Cascade)
@@ -327,7 +340,8 @@ model WelcomeMessage {
   storageKey   String? // R2 key for video/audio
   contentType  String?
   status       String    @default("requested") // requested | received | delivered
-  token        String    @unique @default(cuid())
+  token        String    @unique // 32 random bytes, base64url; set by the app
+  revokedAt    DateTime?
   requestedAt  DateTime  @default(now())
   remindedAt   DateTime?
   receivedAt   DateTime?
@@ -357,4 +371,55 @@ model VoiceCall {
   candidate Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
 
   @@index([candidateId])
+}
+
+// ---------------------------------------------------------------------------
+// Inbound routing, review queue and HRMS connectors
+
+// A receiving number or address that belongs to a workspace (inbound messages to it
+// are matched only against that workspace's candidates).
+model ChannelEndpoint {
+  id        String   @id @default(cuid())
+  orgId     String
+  channel   String // whatsapp | sms | email
+  address   String // normalised: digits for numbers / Meta phone number id, lower-case email or @domain
+  createdAt DateTime @default(now())
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([channel, address])
+}
+
+// An inbound message that could not be attached to exactly one candidate.
+model InboundReview {
+  id           String    @id @default(cuid())
+  orgId        String? // null when the workspace itself could not be determined
+  channel      String
+  fromAddress  String
+  toAddress    String?
+  body         String
+  reason       String // no_match | ambiguous | unmapped_endpoint
+  candidateIds String    @default("[]") // JSON array of possible matches
+  createdAt    DateTime  @default(now())
+  resolvedAt   DateTime?
+
+  org Organization? @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, resolvedAt])
+}
+
+// One HRMS connection per workspace (off until enabled).
+model HrmsConnection {
+  id          String    @id @default(cuid())
+  orgId       String    @unique
+  provider    String // bamboohr | keka | hibob
+  settings    String    @default("{}") // JSON, non-secret (subdomain, environment, sync options)
+  credentials String? // encrypted JSON (AES-256-GCM with CONNECTOR_SECRET_KEY)
+  enabled     Boolean   @default(false)
+  lastSyncAt  DateTime?
+  lastError   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 }

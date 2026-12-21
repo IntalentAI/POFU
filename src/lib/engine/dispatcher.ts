@@ -9,6 +9,8 @@ import { evaluateReadiness } from "./readiness";
 import { render, templateVars } from "./template";
 import { startVoiceCall } from "./voice";
 import { requestWelcome } from "./welcome";
+import { escalateOverdueConcerns } from "./escalation";
+import { pullHrmsStartDates } from "../hrms/sync";
 
 /**
  * Process every scheduled engagement that is due. Safe to call repeatedly (cron,
@@ -101,7 +103,11 @@ export async function runDueEngagements(now = new Date(), { sweepReadiness = fal
     ? (await db.candidate.findMany({ where: { status: "pre_joining" }, select: { id: true } })).map((c) => c.id)
     : [...touched];
   for (const id of ids) await evaluateReadiness(id, now);
-  if (sweepReadiness) await remindHiringManagers(now);
+  if (sweepReadiness) {
+    await remindHiringManagers(now);
+    await escalateOverdueConcerns(now).catch((err: Error) => console.error("[escalation] failed:", err.message));
+    await pullHrmsStartDates(now).catch((err: Error) => console.error("[hrms] start-date sync failed:", err.message));
+  }
   return summary;
 }
 

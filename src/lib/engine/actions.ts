@@ -10,6 +10,9 @@ import { evaluateReadiness } from "./readiness";
 import { cancelSchedule, rebuildSchedule } from "./schedule";
 import { createCandidateChecklist, shiftChecklistDueDates } from "../checklist";
 import { requestWelcome } from "./welcome";
+import { newLinkToken } from "../link-tokens";
+import { pushNewJoiner } from "../hrms/sync";
+import type { PriorEngagement } from "../prior-engagement";
 
 export type EnrollInput = {
   firstName: string; lastName?: string; email?: string | null; phone?: string | null;
@@ -17,6 +20,7 @@ export type EnrollInput = {
   location?: string | null; hiringManagerName?: string | null; hiringManagerEmail?: string | null;
   recruiterId?: string | null; campaignId?: string | null; externalId?: string | null;
   source?: string; offerAcceptedAt?: Date; joiningDate: Date;
+  priorEngagement?: PriorEngagement | null;
 };
 
 /** Enroll a candidate whose offer was accepted: create, build their journey, send the welcome. */
@@ -26,7 +30,7 @@ export async function enrollCandidate(org: Organization, input: EnrollInput, act
     ?? null;
   const candidate = await db.candidate.create({
     data: {
-      orgId: org.id, externalId: input.externalId || null, source: input.source ?? "manual",
+      orgId: org.id, externalId: input.externalId || null, source: input.source ?? "manual", portalToken: newLinkToken(),
       firstName: input.firstName, lastName: input.lastName ?? "", email: input.email || null, phone: input.phone || null,
       preferredChannel: input.preferredChannel ?? org.defaultChannel, language: input.language ?? "en",
       position: input.position, department: input.department || null, location: input.location || null,
@@ -34,6 +38,7 @@ export async function enrollCandidate(org: Organization, input: EnrollInput, act
       recruiterId: input.recruiterId || null, campaignId,
       offerAcceptedAt: input.offerAcceptedAt ?? new Date(),
       joiningDate: input.joiningDate, originalJoiningDate: input.joiningDate,
+      priorEngagement: input.priorEngagement ? JSON.stringify(input.priorEngagement) : null,
     },
   });
   await logEvent(candidate.id, "enrolled", `Offer accepted — enrolled via ${candidate.source}. Joining ${fmtDate(candidate.joiningDate)}.`, actor);
@@ -41,6 +46,7 @@ export async function enrollCandidate(org: Organization, input: EnrollInput, act
   if (candidate.hiringManagerEmail) await requestWelcome(candidate, org, { actor });
   const plan = await rebuildSchedule(candidate, org);
   await evaluateReadiness(candidate.id);
+  await pushNewJoiner(candidate.id, "enrolled").catch(() => null);
   await emitWebhook(org.id, "candidate.enrolled", { candidateId: candidate.id, externalId: candidate.externalId, joiningDate: candidate.joiningDate, scheduledEngagements: plan.length });
   return candidate;
 }
@@ -58,6 +64,7 @@ export async function changeJoiningDate(candidate: Candidate, org: Organization,
       body: `Hi ${updated.firstName}, good news — your joining date is now confirmed as ${fmtDate(newDate, { weekday: "long", month: "long", day: "numeric", year: undefined })}. Let me know if you have any questions.`,
     });
   }
+  if (updated.hrmsEmployeeId) await pushNewJoiner(candidate.id, "updated").catch(() => null);
   await emitWebhook(org.id, "candidate.joining_date_changed", { candidateId: candidate.id, externalId: candidate.externalId, from: old, to: newDate });
   await evaluateReadiness(candidate.id);
   return updated;

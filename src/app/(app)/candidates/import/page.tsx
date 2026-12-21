@@ -18,7 +18,8 @@ export default function ImportPage() {
         <div className="rounded-lg bg-zinc-50 p-3 text-xs text-zinc-600">
           <div className="mb-1 font-medium">Columns</div>
           Required: <code>first_name</code>, <code>position</code>, <code>joining_date</code> (YYYY-MM-DD), and <code>email</code> or <code>phone</code>.<br />
-          Optional: <code>last_name, channel (whatsapp|email|sms), department, location, hiring_manager, offer_accepted_date, recruiter_email, external_id</code>.
+          Optional: <code>last_name, channel (whatsapp|email|sms), department, location, hiring_manager, offer_accepted_date, recruiter_email, external_id</code>.<br />
+          Engagement before the offer (optional, shown to recruiters only): <code>prior_risk_level (low|medium|high), prior_reasons (separate with |, up to 5), prior_reply_speed_median_hours, prior_missed_steps, prior_source</code>.
           <pre className="mt-2 overflow-x-auto whitespace-pre text-[11px]">{SAMPLE}</pre>
         </div>
         {state?.error && <p className="text-sm text-red-600">{state.error}</p>}

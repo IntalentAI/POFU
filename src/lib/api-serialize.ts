@@ -1,6 +1,7 @@
 import type { Candidate, ChecklistItem, Concern } from "@prisma/client";
 import { parseReasons } from "./engine/readiness";
 import { portalUrl } from "./engine/template";
+import { parsePriorEngagement } from "./prior-engagement";
 
 export function serializeCandidate(c: Candidate & { concerns?: Concern[]; checklist?: ChecklistItem[] }) {
   return {
@@ -12,6 +13,9 @@ export function serializeCandidate(c: Candidate & { concerns?: Concern[]; checkl
     joiningPageUrl: portalUrl(c.portalToken),
     onboardingReadyAt: c.onboardingReadyAt,
     voiceConsent: Boolean(c.voiceConsentAt),
+    arrivalReportedAt: c.arrivalReportedAt,
+    priorEngagement: parsePriorEngagement(c.priorEngagement),
+    hrms: c.hrmsEmployeeId ? { provider: c.hrmsProvider, employeeId: c.hrmsEmployeeId, syncedAt: c.hrmsSyncedAt } : null,
     checklist: c.checklist?.map((i) => ({ id: i.id, title: i.title, category: i.category, required: i.required, status: i.status, dueDate: i.dueDate, note: i.note })),
     openConcerns: c.concerns?.filter((k) => k.status === "open").map((k) => ({ id: k.id, category: k.category, severity: k.severity, summary: k.summary, createdAt: k.createdAt })),
   };

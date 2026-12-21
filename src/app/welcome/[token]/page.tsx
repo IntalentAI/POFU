@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
-import { db } from "@/lib/db";
+import { welcomeForToken } from "@/lib/link-access";
 import { daysBetween, fmtDate } from "@/lib/dates";
 import { Recorder } from "./recorder";
 
@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Record a welcome", robots: { index: 
 
 export default async function WelcomeRecordPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const w = await db.welcomeMessage.findUnique({ where: { token }, include: { candidate: { include: { org: true } } } });
+  const w = await welcomeForToken(token);
   if (!w) notFound();
   const c = w.candidate;
   const days = daysBetween(new Date(), c.joiningDate);

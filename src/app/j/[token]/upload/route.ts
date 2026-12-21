@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { candidateForPortalToken } from "@/lib/link-access";
 import { checkOnboardingReady } from "@/lib/checklist";
 import { evaluateReadiness } from "@/lib/engine/readiness";
 import { logEvent } from "@/lib/events";
@@ -8,7 +9,7 @@ import { checkUpload, putFile, storageKey } from "@/lib/storage";
 /** Candidate uploads a document for a checklist item from their joining page. */
 export async function POST(req: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const candidate = await db.candidate.findUnique({ where: { portalToken: token } });
+  const candidate = await candidateForPortalToken(token);
   if (!candidate || candidate.status !== "pre_joining") return NextResponse.json({ error: "This link is no longer active." }, { status: 404 });
 
   const form = await req.formData();

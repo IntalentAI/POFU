@@ -9,6 +9,8 @@ import { cancelSchedule } from "./schedule";
 import { raiseConcern, setCandidateStatus } from "./actions";
 import { deliverToCandidate } from "./outbound";
 import { evaluateReadiness } from "./readiness";
+import { checkReply, concernForFindings, guardMode, safeHandOff } from "../ai/guard";
+import { arrivalAction } from "./arrival";
 
 /**
  * Handle a message from a candidate on any channel: record it, understand it,
@@ -50,7 +52,24 @@ export async function handleInboundMessage(candidateId: string, body: string, ch
     now,
   });
   const { engine, ...analysis } = result;
-  await db.message.update({ where: { id: inbound.id }, data: { analysis: JSON.stringify({ ...analysis, engine }) } });
+
+  // Output check: the companion never negotiates, approves date changes or makes commitments.
+  const mode = guardMode();
+  const findings = mode === "off" ? [] : checkReply(analysis.reply, org.knowledge.map((k) => k.answer));
+  let guard: { mode: string; findings: typeof findings; heldDraft?: string } | undefined;
+  if (findings.length) {
+    guard = { mode, findings };
+    console.warn(`[guard] companion reply for candidate ${candidateId} flagged: ${findings.map((f) => f.rule).join(", ")}`);
+    if (mode === "enforce") {
+      guard.heldDraft = analysis.reply;
+      analysis.reply = safeHandOff(candidate.firstName, candidate.recruiter?.name ?? null);
+      const category = concernForFindings(findings);
+      if (!analysis.concerns.some((k) => k.category === category)) {
+        analysis.concerns.push({ category, summary: "Asked about something only the recruiter can decide (the companion's draft reply was held back)" });
+      }
+    }
+  }
+  await db.message.update({ where: { id: inbound.id }, data: { analysis: JSON.stringify({ ...analysis, engine, ...(guard ? { guard } : {}) }) } });
 
   if (candidate.status === "pre_joining") {
     if (analysis.confirmsJoiningDate || analysis.intent === "confirm") {
@@ -63,7 +82,15 @@ export async function handleInboundMessage(candidateId: string, body: string, ch
       await raiseConcern(candidate, concern.category as ConcernCategory, concern.summary, { sourceMessageId: inbound.id, requestedDate: requested });
     }
     if (analysis.intent === "arrived") {
-      await setCandidateStatus(candidate, "joined", { actor: "candidate", reason: "Confirmed arrival on Day 1" });
+      const action = arrivalAction(Boolean(candidate.arrivalReportedAt));
+      if (action === "mark_joined") {
+        await setCandidateStatus(candidate, "joined", { actor: "candidate", reason: "Confirmed arrival on Day 1" });
+      } else if (action === "ask_recruiter") {
+        // The AI's reading of a reply is not proof of joining: the recruiter confirms with one tap.
+        await db.candidate.update({ where: { id: candidateId }, data: { arrivalReportedAt: now } });
+        await logEvent(candidateId, "arrival_reported", "Said they have arrived. Waiting for recruiter confirmation", "candidate");
+        await emitWebhook(org.id, "candidate.arrival_reported", { candidateId, externalId: candidate.externalId, reportedAt: now });
+      }
     }
   }
   if (analysis.intent === "opt_out") {

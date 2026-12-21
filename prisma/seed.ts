@@ -12,6 +12,8 @@ import { render, templateVars } from "@/lib/engine/template";
 import { evaluateReadiness } from "@/lib/engine/readiness";
 import { createDefaultCampaign, createDefaultChecklist, DEFAULT_KNOWLEDGE } from "@/lib/onboarding";
 import { createCandidateChecklist } from "@/lib/checklist";
+import { newLinkToken } from "@/lib/link-tokens";
+import { DEFAULT_COMPANION_NAME } from "@/lib/constants";
 
 const now = new Date();
 const today = startOfDayUTC(now);
@@ -33,7 +35,7 @@ const SEEDS: Seed[] = [
     script: [
       { ago: 10, from: "candidate", body: "1 - yes, all on track! Really excited." },
       { ago: 10, from: "ai", body: "Wonderful, thanks Sarah! We're looking forward to seeing you soon." },
-      { ago: 2, from: "candidate", body: "Hi Alex, my current employer is asking me to stay another two weeks to finish a handover. Would it be possible to push my start date by two weeks?" },
+      { ago: 2, from: "candidate", body: "Hi Sanya, my current employer is asking me to stay another two weeks to finish a handover. Would it be possible to push my start date by two weeks?" },
       { ago: 2, from: "ai", body: "Thanks for letting us know, Sarah. I've passed your joining-date request to Jordan; they'll confirm whether the change works. Until then, your current joining date stands." },
     ],
     concerns: [{ category: "joining_date_change", severity: "medium", summary: "Requested a two-week joining-date extension to finish a handover", action: "Review the requested date and approve or discuss a revised date.", ago: 2, requested: 36 }],
@@ -143,7 +145,7 @@ async function seed() {
   await db.organization.deleteMany({ where: { slug: "acme" } });
   const org = await db.organization.create({
     data: {
-      name: "Acme", slug: "acme", timezone: "America/Los_Angeles", companionName: "Alex",
+      name: "Acme", slug: "acme", timezone: "America/Los_Angeles", companionName: DEFAULT_COMPANION_NAME,
       firstDayTime: "9:00 AM", firstDayAddress: "Acme HQ, 500 Howard St, San Francisco (or your office location)",
       firstDayNotes: "Bring a photo ID. Ask for the People team at reception: they'll walk you to your welcome session.",
     },
@@ -163,7 +165,7 @@ async function seed() {
     const joining = d(s.joining);
     const c = await db.candidate.create({
       data: {
-        orgId: org.id, firstName: s.first, lastName: s.last, position: s.position, department: s.dept, location: s.location,
+        orgId: org.id, portalToken: newLinkToken(), firstName: s.first, lastName: s.last, position: s.position, department: s.dept, location: s.location,
         hiringManagerName: s.manager, hiringManagerEmail: `${s.manager.split(" ")[0].toLowerCase()}@acme.test`, recruiterId: recruiter.id, campaignId: campaign.id, source: s.recruiter ? "csv" : "intalent",
         email: `${s.first.toLowerCase()}.${s.last.toLowerCase().replace(/[^a-z]/g, "")}@example.com`,
         phone: s.channel === "email" ? null : `+1415555${String(1000 + SEEDS.indexOf(s)).slice(-4)}`,
@@ -260,12 +262,12 @@ async function seedPhase2(c: Awaited<ReturnType<typeof db.candidate.findUniqueOr
   // Hiring-manager welcomes
   const author = { authorName: s.manager, authorEmail: `${s.manager.split(" ")[0].toLowerCase()}@acme.test` };
   if (s.first === "Sarah" || s.first === "Aisha") {
-    await db.welcomeMessage.create({ data: { candidateId: c.id, ...author, kind: "text", status: "delivered", requestedAt: d(-20), receivedAt: d(-18), deliveredAt: d(-17),
+    await db.welcomeMessage.create({ data: { token: newLinkToken(), candidateId: c.id, ...author, kind: "text", status: "delivered", requestedAt: d(-20), receivedAt: d(-18), deliveredAt: d(-17),
       text: s.first === "Sarah"
         ? "Hi Sarah! Dana here. The whole platform team is excited you're joining. We've saved you a desk next to the people you'll be working with most, and I've blocked lunch on your first day so we can get to know each other. See you soon!"
         : "Aisha, welcome! Can't wait to have your eye for detail on the design team. Your first project brief is ready and waiting for you. See you Wednesday!" } });
   } else if (s.first === "Michael" || s.first === "Ben" || s.first === "Lena") {
-    await db.welcomeMessage.create({ data: { candidateId: c.id, ...author, status: "requested", requestedAt: d(-2) } });
+    await db.welcomeMessage.create({ data: { token: newLinkToken(), candidateId: c.id, ...author, status: "requested", requestedAt: d(-2) } });
   }
 
   // A completed voice check-in (brief §12 example).
@@ -275,7 +277,7 @@ async function seedPhase2(c: Awaited<ReturnType<typeof db.candidate.findUniqueOr
       candidateId: c.id, provider: "simulator", status: "completed", outcome: "concerns", turns: 4, requestedBy: "system",
       createdAt: d(-4), startedAt: d(-4), endedAt: d(-4),
       transcript: JSON.stringify([
-        { speaker: "ai", text: "Hi Priya, this is Alex, an AI assistant calling on behalf of Acme about your joining. Is now a good time for a quick two-minute check-in?" },
+        { speaker: "ai", text: "Hi Priya, this is Sanya, an AI assistant calling on behalf of Acme about your joining. Is now a good time for a quick two-minute check-in?" },
         { speaker: "candidate", text: "Yes, sure." },
         { speaker: "ai", text: "Great. Is your joining date still on track?" },
         { speaker: "candidate", text: "Yes, that's still the plan." },

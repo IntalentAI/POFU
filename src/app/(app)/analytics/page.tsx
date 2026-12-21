@@ -72,6 +72,8 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         <StatCard label="Hiring manager welcomes" value={a.welcomeRate === null ? "—" : `${a.welcomeRate}%`} hint="of requests answered" />
         <StatCard label="Conversion with a welcome" value={a.welcomeConversion === null ? "—" : `${a.welcomeConversion}%`} hint={`vs ${a.conversion ?? "—"}% overall (hypothesis to test)`} />
         <StatCard label="Voice check-ins" value={a.voiceCalls} hint={`${a.voiceAnswered} answered`} />
+        <StatCard label="Concerns answered on time" value={a.slaMetRate === null ? "—" : `${a.slaMetRate}%`} hint={`${a.overdueOpen} open and overdue`} tone={a.overdueOpen ? "warning" : undefined} />
+        <StatCard label="Replies held for review" value={a.heldReplies} hint="drafts that touched pay, dates or commitments" />
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
@@ -102,6 +104,19 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         <section className="card p-5">
           <h2 className="h2 mb-4">Concerns raised</h2>
           <Bars total={Math.max(1, a.concernsByCategory.reduce((s, [, n]) => s + n, 0))} rows={a.concernsByCategory} />
+        </section>
+        <section className="card p-5">
+          <h2 className="h2 mb-4">Replies by channel</h2>
+          {a.byChannel.length === 0 ? <p className="muted">No data yet.</p> : (
+            <ul className="space-y-2">
+              {a.byChannel.map((r) => (
+                <li key={r.key}>
+                  <div className="mb-0.5 flex justify-between text-sm"><span className="capitalize">{r.key}</span><span className="tabular-nums text-zinc-500">{r.replied}/{r.candidates} replied · {r.replyRate}%</span></div>
+                  <div className="h-2 rounded-full bg-zinc-100"><div className="h-2 rounded-full bg-brand-500" style={{ width: `${r.replyRate}%` }} /></div>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
         <div className="lg:col-span-3 grid gap-6 lg:grid-cols-2">
           <Breakdown title="By recruiter" rows={a.byRecruiter} />

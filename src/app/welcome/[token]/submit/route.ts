@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { welcomeForToken } from "@/lib/link-access";
 import { onWelcomeReceived } from "@/lib/engine/welcome";
 import { checkUpload, deleteFile, putFile, storageKey } from "@/lib/storage";
 
 /** Hiring manager submits their welcome (text, or a recorded video/audio clip). */
 export async function POST(req: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const welcome = await db.welcomeMessage.findUnique({ where: { token }, include: { candidate: true } });
+  const welcome = await welcomeForToken(token);
   if (!welcome || welcome.status === "delivered" || welcome.candidate.status !== "pre_joining") {
     return NextResponse.json({ error: "This link is no longer active." }, { status: 404 });
   }

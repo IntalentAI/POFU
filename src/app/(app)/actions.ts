@@ -4,7 +4,7 @@ import bcrypt from "bcryptjs";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { CHANNELS, type ConcernCategory } from "@/lib/constants";
+import { CHANNELS, DEFAULT_COMPANION_NAME, type ConcernCategory } from "@/lib/constants";
 import { db } from "@/lib/db";
 import { daysBetween, parseDateOnly } from "@/lib/dates";
 import { changeJoiningDate, enrollCandidate, raiseConcern, resolveConcern, setCandidateStatus, setEngagementPaused } from "@/lib/engine/actions";
@@ -17,7 +17,16 @@ import { logEvent } from "@/lib/events";
 import { parseCsv } from "@/lib/csv";
 import { checkOnboardingReady, createCandidateChecklist } from "@/lib/checklist";
 import { requestWelcome } from "@/lib/engine/welcome";
+import { portalUrl } from "@/lib/engine/template";
 import { finishCall, startVoiceCall, voiceTurn } from "@/lib/engine/voice";
+import { priorEngagementFromCsv } from "@/lib/prior-engagement";
+import { adminRefusal, assertAdmin, inviteRefusal } from "@/lib/roles";
+import { stepScope } from "@/lib/tenancy";
+import { newLinkToken } from "@/lib/link-tokens";
+import { normaliseEndpoint, type InboundChannel } from "@/lib/inbound-routing";
+import { HRMS_PROVIDERS, type HrmsCredentials, type HrmsProvider, type HrmsSettings } from "@/lib/hrms";
+import { encryptJson } from "@/lib/hrms/secrets";
+import { parseSettings } from "@/lib/hrms/sync";
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 
@@ -73,6 +82,8 @@ export async function importCsv(_: FormState, f: FormData): Promise<FormState> {
     const firstName = r.first_name ?? r.firstname ?? (r.name ?? "").split(" ")[0];
     if (!firstName || !r.position || !joiningDate) { errors.push(`Row ${i + 2}: needs first_name, position and joining_date (YYYY-MM-DD)`); continue; }
     if (r.external_id && (await db.candidate.findFirst({ where: { orgId: user.orgId, externalId: r.external_id } }))) { errors.push(`Row ${i + 2}: ${r.external_id} already imported`); continue; }
+    const prior = priorEngagementFromCsv(r);
+    if (prior && "error" in prior) { errors.push(`Row ${i + 2}: ${prior.error}`); continue; }
     const recruiter = recruiters.find((u) => u.email === r.recruiter_email?.toLowerCase());
     await enrollCandidate(user.org, {
       firstName, lastName: r.last_name ?? r.lastname ?? (r.name ?? "").split(" ").slice(1).join(" "),
@@ -81,6 +92,7 @@ export async function importCsv(_: FormState, f: FormData): Promise<FormState> {
       hiringManagerName: r.hiring_manager, hiringManagerEmail: r.hiring_manager_email,
       recruiterId: recruiter?.id ?? user.id, externalId: r.external_id || null, source: "csv",
       offerAcceptedAt: parseDateOnly(r.offer_accepted_date ?? "") ?? new Date(), joiningDate,
+      priorEngagement: prior?.value ?? null,
     }, user.name);
     created++;
   }
@@ -126,6 +138,45 @@ export async function markStatus(id: string, status: "joined" | "dropped" | "off
 export async function togglePause(id: string) {
   const { user, candidate } = await ownCandidate(id);
   await setEngagementPaused(candidate, !candidate.engagementPaused, user.name);
+  refresh(id);
+}
+
+/** One-tap confirmation after the candidate said they've arrived on Day 1. */
+export async function confirmArrival(id: string) {
+  const { user, candidate } = await ownCandidate(id);
+  if (candidate.status !== "pre_joining") return;
+  await setCandidateStatus(candidate, "joined", { actor: user.name, reason: candidate.arrivalReportedAt ? "Arrival confirmed by recruiter" : undefined });
+  refresh(id);
+}
+
+/** The candidate said they'd arrived but hasn't (yet): clear the pending confirmation. */
+export async function dismissArrival(id: string) {
+  const { user, candidate } = await ownCandidate(id);
+  await db.candidate.update({ where: { id: candidate.id }, data: { arrivalReportedAt: null } });
+  await logEvent(candidate.id, "arrival_reported", "Arrival not confirmed yet", user.name);
+  await evaluateReadiness(candidate.id);
+  refresh(id);
+}
+
+/** Switch off the candidate's joining-page link (e.g. sent to the wrong person). */
+export async function revokePortalLink(id: string) {
+  const { user, candidate } = await ownCandidate(id);
+  await db.candidate.update({ where: { id: candidate.id }, data: { portalTokenRevokedAt: new Date() } });
+  await logEvent(candidate.id, "link_revoked", "Joining-page link switched off", user.name);
+  refresh(id);
+}
+
+/** Issue a new joining-page link (the old one stops working) and optionally send it. */
+export async function reissuePortalLink(id: string, f?: FormData) {
+  const { user, org, candidate } = await ownCandidate(id);
+  const updated = await db.candidate.update({ where: { id: candidate.id }, data: { portalToken: newLinkToken(), portalTokenRevokedAt: null } });
+  await logEvent(candidate.id, "link_reissued", "New joining-page link issued; the previous link no longer works", user.name);
+  if (f?.get("send") === "on" && updated.status === "pre_joining") {
+    await deliverToCandidate({
+      candidate: updated, org, author: "ai", subject: "Your joining page link",
+      body: `Hi ${updated.firstName}, here is your updated joining page link: ${portalUrl(updated.portalToken)}. The previous link no longer works.`,
+    });
+  }
   refresh(id);
 }
 
@@ -189,7 +240,7 @@ export async function reviewChecklistItem(itemId: string, status: "verified" | "
   if (status === "rejected" && item.candidate.status === "pre_joining") {
     await deliverToCandidate({
       candidate: item.candidate, org: user.org, author: "ai", subject: `${item.title}: please upload again`,
-      body: `Hi ${item.candidate.firstName}, your ${item.title.toLowerCase()} needs another look${note ? `: ${note}` : "."} Please upload a new copy on your joining page: ${(process.env.APP_URL || "").replace(/\/$/, "")}/j/${item.candidate.portalToken}`,
+      body: `Hi ${item.candidate.firstName}, your ${item.title.toLowerCase()} needs another look${note ? `: ${note}` : "."} Please upload a new copy on your joining page: ${portalUrl(item.candidate.portalToken)}`,
     });
   }
   await checkOnboardingReady(item.candidateId);
@@ -286,16 +337,20 @@ export async function saveStep(campaignId: string, stepId: string | null, f: For
     name: str(f, "name"), objective: str(f, "objective") || null, anchor: str(f, "anchor"), offset: Number(str(f, "offset")) || 0,
     kind: str(f, "kind") || "message", optional: f.get("optional") === "on", subject: str(f, "subject") || null, body: str(f, "body"),
   };
-  if (stepId) await db.campaignStep.update({ where: { id: stepId }, data });
+  if (stepId) {
+    const step = await db.campaignStep.findFirst({ where: stepScope(user.orgId, campaign.id, stepId), select: { id: true } });
+    if (!step) return;
+    await db.campaignStep.update({ where: { id: step.id }, data });
+  }
   else await db.campaignStep.create({ data: { ...data, campaignId, key: `custom_${crypto.randomBytes(3).toString("hex")}`, position: campaign.steps.length } });
   revalidatePath(`/campaigns/${campaignId}`);
 }
 
 export async function deleteStep(campaignId: string, stepId: string) {
   const user = await requireUser();
-  const campaign = await db.campaign.findFirst({ where: { id: campaignId, orgId: user.orgId } });
-  if (!campaign) return;
-  await db.campaignStep.delete({ where: { id: stepId } });
+  const step = await db.campaignStep.findFirst({ where: stepScope(user.orgId, campaignId, stepId), select: { id: true } });
+  if (!step) return;
+  await db.campaignStep.delete({ where: { id: step.id } });
   revalidatePath(`/campaigns/${campaignId}`);
 }
 
@@ -326,6 +381,7 @@ export async function updateCampaignMeta(campaignId: string, f: FormData) {
 
 export async function updateOrgSettings(f: FormData) {
   const user = await requireUser();
+  assertAdmin(user, "workspace_settings");
   const int = (k: string, d: number) => { const n = Number(str(f, k)); return Number.isFinite(n) && n >= 0 && n <= 23 ? n : d; };
   const tz = str(f, "timezone");
   let timezone = user.org.timezone;
@@ -333,7 +389,7 @@ export async function updateOrgSettings(f: FormData) {
   await db.organization.update({
     where: { id: user.orgId },
     data: {
-      name: str(f, "name") || user.org.name, companionName: str(f, "companionName") || user.org.companionName,
+      name: str(f, "name") || user.org.name, companionName: str(f, "companionName").slice(0, 40) || user.org.companionName || DEFAULT_COMPANION_NAME,
       defaultChannel: str(f, "defaultChannel") || user.org.defaultChannel, timezone,
       // Quiet hours off = same start and end hour (never quiet).
       quietHoursStart: f.get("quietHoursEnabled") === "on" ? int("quietHoursStart", 21) : 0,
@@ -363,15 +419,20 @@ export async function inviteTeammate(_: FormState, f: FormData): Promise<FormSta
   const user = await requireUser();
   const email = str(f, "email").toLowerCase();
   if (!email || !str(f, "name")) return { error: "Name and email are required." };
+  const role = str(f, "role") || "recruiter";
+  const refusal = inviteRefusal(user, role);
+  if (refusal) return { error: refusal };
   if (await db.user.findUnique({ where: { email } })) return { error: "That email already has an account." };
   const password = crypto.randomBytes(6).toString("base64url");
-  await db.user.create({ data: { orgId: user.orgId, email, name: str(f, "name"), role: str(f, "role") || "recruiter", passwordHash: await bcrypt.hash(password, 10) } });
+  await db.user.create({ data: { orgId: user.orgId, email, name: str(f, "name"), role, passwordHash: await bcrypt.hash(password, 10) } });
   revalidatePath("/settings");
   return { ok: `Added ${email}. Temporary password: ${password}` };
 }
 
 export async function createApiKey(_: FormState, f: FormData): Promise<FormState> {
   const user = await requireUser();
+  const refusal = adminRefusal(user, "manage_api_keys");
+  if (refusal) return { error: refusal };
   const raw = `ja_live_${crypto.randomBytes(24).toString("base64url")}`;
   await db.apiKey.create({
     data: { orgId: user.orgId, name: str(f, "name") || "API key", prefix: raw.slice(0, 12), keyHash: crypto.createHash("sha256").update(raw).digest("hex") },
@@ -382,12 +443,14 @@ export async function createApiKey(_: FormState, f: FormData): Promise<FormState
 
 export async function deleteApiKey(id: string) {
   const user = await requireUser();
+  assertAdmin(user, "manage_api_keys");
   await db.apiKey.deleteMany({ where: { id, orgId: user.orgId } });
   revalidatePath("/settings");
 }
 
 export async function addWebhook(f: FormData) {
   const user = await requireUser();
+  assertAdmin(user, "manage_webhooks");
   const url = str(f, "url");
   if (!/^https?:\/\//.test(url)) return;
   await db.webhook.create({ data: { orgId: user.orgId, url, events: str(f, "events") || "*", secret: `whsec_${crypto.randomBytes(18).toString("base64url")}` } });
@@ -396,6 +459,7 @@ export async function addWebhook(f: FormData) {
 
 export async function deleteWebhook(id: string) {
   const user = await requireUser();
+  assertAdmin(user, "manage_webhooks");
   await db.webhook.deleteMany({ where: { id, orgId: user.orgId } });
   revalidatePath("/settings");
 }
@@ -420,4 +484,84 @@ export async function deleteChecklistTemplateItem(id: string) {
   const user = await requireUser();
   await db.checklistTemplateItem.deleteMany({ where: { id, orgId: user.orgId } });
   revalidatePath("/settings");
+}
+
+// ---- Channel numbers & inbound review (admins) ----
+
+const INBOUND_CHANNELS: InboundChannel[] = ["whatsapp", "sms", "email"];
+
+export async function addChannelEndpoint(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const refusal = adminRefusal(user, "manage_channels");
+  if (refusal) return { error: refusal };
+  const channel = str(f, "channel") as InboundChannel;
+  if (!INBOUND_CHANNELS.includes(channel)) return { error: "Choose a channel." };
+  const address = normaliseEndpoint(channel, str(f, "address"));
+  if (!address || (channel !== "email" && address.length < 5)) return { error: channel === "email" ? "Enter an email address or @domain." : "Enter the number (or Meta phone number ID)." };
+  const taken = await db.channelEndpoint.findUnique({ where: { channel_address: { channel, address } } });
+  if (taken) return { error: taken.orgId === user.orgId ? "Already added." : "That number or address is registered to another workspace." };
+  await db.channelEndpoint.create({ data: { orgId: user.orgId, channel, address } });
+  revalidatePath("/settings");
+  return { ok: "Added." };
+}
+
+export async function deleteChannelEndpoint(id: string) {
+  const user = await requireUser();
+  assertAdmin(user, "manage_channels");
+  await db.channelEndpoint.deleteMany({ where: { id, orgId: user.orgId } });
+  revalidatePath("/settings");
+}
+
+/** Attach a held inbound message to one of the workspace's candidates, or dismiss it. */
+export async function resolveInboundReview(id: string, f: FormData) {
+  const user = await requireUser();
+  assertAdmin(user, "review_inbound");
+  const item = await db.inboundReview.findFirst({ where: { id, orgId: user.orgId, resolvedAt: null } });
+  if (!item) return;
+  const candidateId = str(f, "candidateId");
+  if (candidateId) {
+    const candidate = await db.candidate.findFirst({ where: { id: candidateId, orgId: user.orgId } });
+    if (!candidate) return;
+    await handleInboundMessage(candidate.id, item.body, item.channel as "whatsapp" | "sms" | "email");
+    await logEvent(candidate.id, "inbound_attached", `Held ${item.channel} message attached by ${user.name}`, user.name);
+  }
+  await db.inboundReview.update({ where: { id: item.id }, data: { resolvedAt: new Date() } });
+  revalidatePath("/settings");
+  revalidatePath("/dashboard");
+}
+
+// ---- HRMS connection (admins) ----
+
+export async function saveHrmsConnection(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const refusal = adminRefusal(user, "manage_hrms");
+  if (refusal) return { error: refusal };
+  const provider = str(f, "provider") as HrmsProvider;
+  if (!(HRMS_PROVIDERS as readonly string[]).includes(provider)) return { error: "Choose an HRMS." };
+  const existing = await db.hrmsConnection.findUnique({ where: { orgId: user.orgId } });
+  const prev = existing?.provider === provider ? parseSettings(existing.settings) : {};
+  const settings: HrmsSettings = {
+    ...prev,
+    subdomain: str(f, "subdomain").toLowerCase().replace(/[^a-z0-9-]/g, "") || undefined,
+    environment: str(f, "environment") || undefined,
+    defaultSite: str(f, "defaultSite") || undefined,
+    omitListFields: f.get("omitListFields") === "on",
+    pushOn: str(f, "pushOn") === "enrolled" ? "enrolled" : "ready_for_onboarding",
+    startDateChanges: str(f, "startDateChanges") === "apply" ? "apply" : "flag",
+  };
+  const creds: HrmsCredentials = {
+    apiKey: str(f, "apiKey") || undefined, clientId: str(f, "clientId") || undefined, clientSecret: str(f, "clientSecret") || undefined,
+    serviceUserId: str(f, "serviceUserId") || undefined, token: str(f, "token") || undefined,
+  };
+  const anyCreds = Object.values(creds).some(Boolean);
+  let credentials = existing?.provider === provider ? existing.credentials : null;
+  if (anyCreds) {
+    try { credentials = encryptJson(creds); } catch (err) { return { error: (err as Error).message }; }
+  }
+  const enabled = f.get("enabled") === "on";
+  if (enabled && !credentials) return { error: "Add the credentials before turning the connection on." };
+  const data = { provider, settings: JSON.stringify(settings), credentials, enabled, lastError: null };
+  await db.hrmsConnection.upsert({ where: { orgId: user.orgId }, create: { orgId: user.orgId, ...data }, update: data });
+  revalidatePath("/settings");
+  return { ok: enabled ? "Saved. The connection is on." : "Saved. The connection is off." };
 }

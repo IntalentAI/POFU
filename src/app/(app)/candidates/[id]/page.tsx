@@ -10,12 +10,14 @@ import { recommendAction } from "@/lib/recommend";
 import { Avatar, ChannelTag, PageHeader, ReadinessBadge, ReasonList } from "@/components/ui";
 import { SubmitButton } from "@/components/submit-button";
 import {
-  addConcernManually, changeDate, markStatus, rebuildCandidateSchedule, resolveConcernAction,
+  addConcernManually, changeDate, confirmArrival, dismissArrival, markStatus, rebuildCandidateSchedule, reissuePortalLink, resolveConcernAction, revokePortalLink,
   sendRecruiterMessage, simulateCandidateReply, togglePause, updateCandidateDetails,
 } from "../../actions";
 import { Conversation } from "./conversation";
 import { ChecklistPanel, VoicePanel, WelcomePanel } from "./panels";
 import { voiceConfigured } from "@/lib/engine/voice";
+import { slaState } from "@/lib/sla";
+import { portalLinkUsable } from "@/lib/link-access";
 
 const STEP_KIND_LABEL: Record<string, string> = {
   pulse: "commitment pulse", arrival: "arrival check", welcome: "manager welcome", docs: "only if items outstanding", voice: "voice call",
@@ -67,6 +69,7 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
     if (quietNow) return `Held for quiet hours: sends after ${fmtHour(user.org.quietHoursEnd)}`;
     return "Due: sends within 5 minutes";
   };
+  const linkActive = portalLinkUsable(c.portalToken, c);
   const commitment = c.events.filter((e) => ["confirmed", "concern_raised", "concern_resolved", "joining_date_changed", "status_changed"].includes(e.type));
 
   return (
@@ -91,6 +94,18 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
         )}
       />
 
+      {active && c.arrivalReportedAt && (
+        <div className="card mb-6 flex flex-wrap items-center justify-between gap-3 border-emerald-200 bg-emerald-50 p-4">
+          <div className="text-sm text-emerald-900">
+            <span className="font-semibold">{c.firstName} says they&apos;ve arrived</span> ({fmtDateTime(c.arrivalReportedAt, tz)}). Confirm to mark them joined.
+          </div>
+          <div className="flex gap-2">
+            <form action={confirmArrival.bind(null, c.id)}><SubmitButton className="btn-primary">Confirm joined</SubmitButton></form>
+            <form action={dismissArrival.bind(null, c.id)}><SubmitButton className="btn-secondary">Not yet</SubmitButton></form>
+          </div>
+        </div>
+      )}
+
       <div className="card mb-6 grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-5">
         <div><div className="label">Status</div><ReadinessBadge readiness={c.readiness} status={c.status} /></div>
         <div>
@@ -106,8 +121,20 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
         </div>
         <div>
           <div className="label">Joining page</div>
-          <a href={portalUrl(c.portalToken)} target="_blank" className="text-sm text-brand-700 hover:underline">Open candidate view ↗</a>
+          {linkActive
+            ? <a href={portalUrl(c.portalToken)} target="_blank" className="text-sm text-brand-700 hover:underline">Open candidate view ↗</a>
+            : <div className="text-sm text-zinc-500">{c.portalTokenRevokedAt ? "Link switched off" : "Link expired or outdated"}</div>}
           <div className="text-xs text-zinc-500">Accepted {fmtDate(c.offerAcceptedAt)}</div>
+          <details className="mt-1 text-xs">
+            <summary className="cursor-pointer text-zinc-500 hover:text-zinc-800">Manage link</summary>
+            <div className="mt-2 space-y-2">
+              <form action={reissuePortalLink.bind(null, c.id)} className="space-y-1">
+                {active && <label className="flex items-center gap-1 text-zinc-600"><input type="checkbox" name="send" defaultChecked /> Send the new link</label>}
+                <SubmitButton className="btn-secondary py-1 text-xs">Issue new link</SubmitButton>
+              </form>
+              {linkActive && <form action={revokePortalLink.bind(null, c.id)}><SubmitButton className="btn-ghost py-1 text-xs text-red-600">Switch off link</SubmitButton></form>}
+            </div>
+          </details>
         </div>
       </div>
 
@@ -178,6 +205,9 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold uppercase tracking-wide text-zinc-700">{meta.label}</span>
                       <span className="text-zinc-500">{fmtDate(k.createdAt, { year: undefined, timeZone: tz })} · {OWNER_LABEL[k.owner]}</span>
+                    </div>
+                    <div className={`mt-0.5 text-[11px] ${slaState(k, now).overdue ? "font-semibold text-red-700" : "text-zinc-500"}`}>
+                      {slaState(k, now).overdue ? `Overdue: response was due ${fmtDateTime(slaState(k, now).dueAt, tz)}` : `Respond by ${fmtDateTime(slaState(k, now).dueAt, tz)}`}
                     </div>
                     <p className="mt-1 text-sm">{k.summary}</p>
                     <p className="mt-1 text-xs text-zinc-600">→ {k.suggestedAction}</p>
